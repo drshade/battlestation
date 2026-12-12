@@ -225,6 +225,11 @@ fn handshake_tools_and_the_norm() {
         assert!(!t["description"].as_str().unwrap().trim().is_empty());
     }
     // the norm reaches the model through ask's description
+    // bodies are advertised as Markdown (the Deck renders it)
+    let body_desc = tools["tools"][0]["inputSchema"]["properties"]["body"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(body_desc.contains("Markdown"), "{body_desc}");
     let ask_desc = tools["tools"][0]["description"].as_str().unwrap();
     assert!(ask_desc.contains("MUST post an ask"));
     // ping works
