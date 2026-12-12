@@ -1,0 +1,6 @@
+# packages/brew-cask.txt — Homebrew CASKS (apps) installed on purpose (macOS).
+#
+# Format as brew.txt. bin/drift diffs this against `brew list --cask
+# --full-name`; `make install-packages` applies it with `brew install --cask`.
+kitty                          # terminal; remote control is the Deck's write-path (stow/home/kitty)
+karabiner-elements             # Caps Lock -> Hyper (setup/deps-00-karabiner.md)

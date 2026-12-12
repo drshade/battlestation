@@ -81,6 +81,13 @@ they mean posting here with ask or notify. If a turn opens with a line like \
 an answer you were waiting on has landed and nothing else will deliver it — \
 call get_ask with that id to read it.";
 
+/// How bodies render: the Deck and its notification banners show Markdown.
+/// One source for the field descriptions and the instructions.
+const BODY_FORMAT: &str = "Write it in Markdown — the Deck renders it: a \
+one-line lead, then short paragraphs, bullet or numbered lists, **bold** for \
+the key fact, `code` for paths and commands, fenced blocks for output, and a \
+table when comparing options. No walls of text; headings only for long bodies.";
+
 /// The `tools/list` payload. Schemas are deliberately plain (string/int/
 /// enum/array-of-string) — every harness's schema validator accepts them.
 pub fn tools_json() -> Value {
@@ -106,7 +113,7 @@ pub fn tools_json() -> Value {
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "One-line summary (the queue row the human triages by)"},
-                    "body": {"type": "string", "description": "The full question with enough context to answer from the queue"},
+                    "body": {"type": "string", "description": format!("The full question with enough context to answer from the queue. {BODY_FORMAT}")},
                     "options": {"type": "array", "items": {"type": "string"},
                                 "description": "The choices, if this is an A/B decision"},
                     "urgency": urgency,
@@ -132,7 +139,7 @@ pub fn tools_json() -> Value {
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "One-line summary (the queue row)"},
-                    "body": {"type": "string", "description": "Detail the human reads from the queue"},
+                    "body": {"type": "string", "description": format!("Detail the human reads from the queue. {BODY_FORMAT}")},
                     "type": {"type": "string", "enum": ["review", "notify"],
                              "description": "review = please look at something; notify = FYI/done"},
                     "urgency": urgency,
@@ -828,6 +835,7 @@ fn handle_line(line: &str, srv: &mut Srv, out: &mut impl Write) -> Flow {
                     "instructions": format!(
                         "This server is the Deck — the desktop's shared attention queue. {NORM} \
                          Use notify for anything the human should see without needing an answer. \
+                         For ask and notify bodies: {BODY_FORMAT} \
                          It also provides the human-wired Switchboard: you may name your role, discover \
                          directly linked peers and exchange peer messages.{ident}"),
                 }),
