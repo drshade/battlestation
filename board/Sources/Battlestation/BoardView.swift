@@ -1,8 +1,10 @@
 import SwiftUI
 
-/// The Team Board: one lane per battlespace (bs order), a card per lead
-/// session with its subagent squad and open asks, and the Switchboard's
-/// links drawn between agents across lanes.
+/// The Team Board as a command board: one lane per battlespace (bs order), a
+/// card per lead session with its subagent squad, and each of its open asks
+/// INLINE — preview, option buttons and a one-line reply — so the common
+/// answers never need the Deck. The Switchboard's links are drawn between
+/// agents across lanes; a lane with something waiting on the human glows.
 struct BoardView: View {
     @Environment(Store.self) private var store
     @Environment(\.isSnapshot) private var isSnapshot
@@ -124,6 +126,13 @@ private struct LaneView: View {
     @State private var draft = ""
     @State private var dropTarget = false
 
+    /// Something here needs an answer (FYIs don't count).
+    private var hot: Bool {
+        store.world.openAsks.contains { k in
+            k.type != "notify" && store.world.agent(session: k.session)?.ws == lane.ws
+        }
+    }
+
     var body: some View {
         let agents = store.world.allAgents.filter { $0.ws == lane.ws }
         VStack(alignment: .leading, spacing: 10) {
@@ -138,11 +147,11 @@ private struct LaneView: View {
             }
         }
         .padding(10)
-        .frame(width: 300, alignment: .topLeading)
+        .frame(width: 330, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface))
         .overlay(RoundedRectangle(cornerRadius: 10)
-            .stroke(dropTarget ? Theme.primary : (lane.active == true ? Theme.primary.opacity(0.7) : Theme.line),
-                    lineWidth: dropTarget ? 2 : 1))
+            .stroke(dropTarget ? Theme.primary : (hot ? Theme.waiting : (lane.active == true ? Theme.primary.opacity(0.7) : Theme.line)),
+                    lineWidth: dropTarget || hot ? 2 : 1))
         .dropDestination(for: String.self) { items, _ in
             guard let s = items.first, let ws = Int(s), ws != lane.ws else { return false }
             onReorder(ws, lane.ws)
@@ -231,7 +240,7 @@ private struct TeamCard: View {
             if !agent.squad.isEmpty {
                 Squad(agent: agent)
             }
-            ForEach(asks) { k in AskChip(ask: k) }
+            ForEach(asks) { k in InlineAsk(ask: k) }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -271,33 +280,81 @@ private struct Squad: View {
     }
 }
 
-/// An open ask on its team card; click to open it in the Deck.
-private struct AskChip: View {
+/// An open ask on its agent's card: title, a three-line preview of the
+/// Markdown body (click to read it all), the option buttons, and a one-line
+/// reply (↵ sends). Anything longer goes to the Deck ("Open in Deck").
+private struct InlineAsk: View {
     @Environment(Store.self) private var store
+    @Environment(\.isSnapshot) private var isSnapshot
     var ask: Ask
+    @State private var full = false
+    @State private var reply = ""
 
     var body: some View {
-        Button {
-            store.expandedAsk = ask.id
-            store.tab = .deck
-        } label: {
-            HStack(spacing: 8) {
-                Rectangle().fill(Theme.urgency(ask.urgency)).frame(width: 3)
-                Text(askGlyph(ask.type)).font(.system(.caption, design: .monospaced).weight(.semibold)).foregroundStyle(Theme.muted)
-                Text(ask.title ?? "").font(.caption).lineLimit(1)
-                Spacer(minLength: 4)
-                if ask.isBlocking {
-                    Text("▹ BLOCKING").font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.thinking)
-                }
-                Text("#\(ask.id)").font(Theme.mono).foregroundStyle(Theme.muted)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(askGlyph(ask.type)).font(.system(.caption, design: .monospaced).weight(.semibold))
+                    .foregroundStyle(Theme.muted)
+                Text(ask.title ?? "").font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.trailing, 8)
-            .frame(height: 24)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.surface))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.line))
+            if let body = ask.body, !body.isEmpty {
+                Group {
+                    if full {
+                        MarkdownView(source: body).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text(MarkdownBlock.plain(body)).font(.caption).foregroundStyle(Theme.muted)
+                            .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { full.toggle() }
+                .help(full ? "Click to collapse" : "Click to read it all")
+            }
+            FlowRow(spacing: 5) {
+                if ask.type == "notify" {
+                    Button("Got it") { store.run(["asks", "dismiss", String(ask.id)]) }.buttonStyle(.bs)
+                } else {
+                    ForEach(ask.options ?? [], id: \.self) { o in
+                        Button(o) { store.submit(ask, o) }.buttonStyle(.bs)
+                    }
+                }
+                Button("Open in Deck") { store.expandedAsk = ask.id; store.tab = .deck }.buttonStyle(.bs)
+                if ask.isBlocking {
+                    Text("▹ blocking").font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Theme.thinking).padding(.top, 4)
+                }
+                if let c = ask.created {
+                    Text(fmtAge(Date().timeIntervalSince1970 - c)).font(Theme.mono).foregroundStyle(Theme.muted).padding(.top, 4)
+                }
+            }
+            if ask.type != "notify" { replyLine }
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 7).padding(.horizontal, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.term))
+        .overlay(alignment: .leading) { Rectangle().fill(Theme.urgency(ask.urgency)).frame(width: 3) }
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+
+    @ViewBuilder private var replyLine: some View {
+        Group {
+            if isSnapshot {
+                Text("reply + ↵").font(Theme.mono).foregroundStyle(Theme.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                TextField("reply + ↵", text: $reply)
+                    .textFieldStyle(.plain).font(Theme.mono)
+                    .onSubmit {
+                        let t = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !t.isEmpty else { return }
+                        store.submit(ask, t)
+                        reply = ""
+                    }
+            }
+        }
+        .padding(.horizontal, 7).padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 5).fill(Theme.bg))
+        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.line))
     }
 }
 

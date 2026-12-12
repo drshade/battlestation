@@ -4,14 +4,19 @@ The macOS surface for bsctl's world: a menu-bar status item (one dot per
 live agent, the open-asks count) and a window with three tabs:
 
 - **Board** — one lane per battlespace in bs order, a card per lead agent
-  session with its subagent squad and open asks, and the Switchboard's links
-  drawn between agents. Drag a lane title to reorder (`ws map set`),
-  double-click to rename (`ws name set`), click an agent to jump to its
-  window (`ws focus --session`), "Link agents" to wire two named agents
-  (`comms link|unlink`).
-- **Deck** — the asks queue, the counterpart of the Linux panel
-  (`Panel.qml`, asks mode): reorder, reply drafts, answer / Trigger /
-  Enqueue, note tags, dismiss, reopen, the Deck switch.
+  session with its subagent squad, and its open asks inline: a preview of
+  the body (click to read it all), the option buttons and a one-line reply,
+  so most answers never need the Deck. A lane with something waiting is
+  outlined. The Switchboard's links are drawn between agents. Drag a lane
+  title to reorder (`ws map set`), double-click to rename (`ws name set`),
+  click an agent to jump to its window (`ws focus --session`), "Link
+  agents" to wire two named agents (`comms link|unlink`).
+- **Deck** — the asks queue as an inbox: a one-line-per-ask list (filter by
+  agent from the strip above it), and the selected ask always open beside
+  it with its Markdown body, options, reply draft, Trigger/Enqueue, note
+  tags, dismiss and reopen. Keyboard: j/k move, 1–9 pick an option, r
+  reply, ⌘↵ send, e dismiss, g jump. The counterpart of the Linux panel
+  (`Panel.qml`, asks mode).
 - **Links** — the Switchboard as a matrix.
 
 Each ask that lands on the Deck also posts a macOS notification banner,

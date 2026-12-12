@@ -1,35 +1,68 @@
 import SwiftUI
 
-/// The Deck: the agents' attention queue, in the human's order (the stream
-/// already resolves it: ordered open asks, then FIFO, then answered). Every
-/// control is the bsctl verb the Linux panel runs (Panel.qml, asks mode).
+/// The Deck as an inbox: a dense queue on the left (one row per ask, the
+/// human's order — the stream already resolves it), the selected ask always
+/// fully open on the right. No expand/collapse step. Every control is the
+/// bsctl verb the Linux panel runs (Panel.qml, asks mode). Keyboard: j/k
+/// move, 1-9 pick an option, r reply, ⌘↵ send, e dismiss, g jump.
 struct DeckView: View {
     @Environment(Store.self) private var store
     @Environment(\.isSnapshot) private var isSnapshot
-    @State private var project: Int?
+    @State private var filter: String?
     @AppStorage("hideDelivered") private var hideDelivered = true
+    @FocusState private var listFocused: Bool
 
     private var world: World { store.world }
 
-    private var shown: [Ask] {
-        world.allAsks.filter { k in
-            (project == nil || k.ws == project)
+    /// Rows shown, in sections: questions/reviews first, FYIs, then answered.
+    private var sections: [(String, [Ask])] {
+        let mine = world.allAsks.filter { k in
+            (filter == nil || k.session == filter)
                 && !(hideDelivered && !k.isOpen && k.delivered_at != nil)
         }
+        return [
+            ("Needs you", mine.filter { $0.isOpen && $0.type != "notify" }),
+            ("FYI", mine.filter { $0.isOpen && $0.type == "notify" }),
+            ("Answered", mine.filter { !$0.isOpen }),
+        ].filter { !$0.1.isEmpty }
+    }
+
+    private var flat: [Ask] { sections.flatMap(\.1) }
+
+    /// The selection: the store's (a notification click sets it), else the
+    /// first row — so something is always open to read.
+    private var selected: Ask? {
+        flat.first { $0.id == store.expandedAsk } ?? flat.first
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
-            chips
-            if shown.isEmpty {
+            AgentStrip(filter: $filter)
+            if flat.isEmpty {
                 ContentUnavailableView("Nothing on the Deck", systemImage: "tray",
                                        description: Text("Agents post here when they need you."))
-            } else if isSnapshot {
-                list
             } else {
-                ScrollView { list }
+                HStack(alignment: .top, spacing: 0) {
+                    queue.frame(width: 360)
+                    Rectangle().fill(Theme.line).frame(width: 1)
+                    if let k = selected {
+                        ReadingPane(ask: k, order: world.openAsks.map(\.id), onMove: move)
+                            .id(k.id)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    }
+                }
+                .background(RoundedRectangle(cornerRadius: 9).fill(Theme.surface))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.line))
+                .clipShape(RoundedRectangle(cornerRadius: 9))
             }
+        }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($listFocused)
+        .onAppear { listFocused = true }
+        .onKeyPress(characters: .init(charactersIn: "jkeg123456789"), phases: .down) { press in
+            key(press.characters)
         }
     }
 
@@ -41,6 +74,8 @@ struct DeckView: View {
             if blocking > 0 {
                 Text("\(blocking) blocking").font(.subheadline).foregroundStyle(Theme.thinking)
             }
+            Text("j/k move · 1–9 answer · r reply · ⌘↵ send · e dismiss · g jump")
+                .font(.caption).foregroundStyle(Theme.muted)
             Spacer()
             Toggle("Deck", isOn: Binding(get: { store.deckOn }, set: { store.setDeck($0) }))
                 .toggleStyle(BSCheckbox())
@@ -49,38 +84,37 @@ struct DeckView: View {
         }
     }
 
-    private var chips: some View {
-        let lanes = Array(Set(world.allAsks.compactMap(\.ws))).sorted()
-        return HStack(spacing: 6) {
-            chip("All projects", selected: project == nil) { project = nil }
-            ForEach(lanes, id: \.self) { ws in
-                chip(world.label(ws: ws), selected: project == ws) { project = ws }
+    @ViewBuilder private var queue: some View {
+        let rows = VStack(alignment: .leading, spacing: 0) {
+            ForEach(sections, id: \.0) { title, items in
+                Text("\(title) · \(items.count)")
+                    .font(Theme.mono).foregroundStyle(Theme.muted)
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.bg.opacity(0.5))
+                ForEach(items) { k in
+                    QueueRow(ask: k, selected: k.id == selected?.id)
+                        .onTapGesture { store.expandedAsk = k.id; listFocused = true }
+                }
             }
         }
+        if isSnapshot { rows } else { ScrollView { rows } }
     }
 
-    private func chip(_ text: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(text).font(.caption)
-                .padding(.horizontal, 10).padding(.vertical, 3)
-                .foregroundStyle(selected ? Theme.primary : Theme.fg)
-                .background(Capsule().fill(selected ? Theme.primary.opacity(0.15) : Theme.surface))
-                .overlay(Capsule().stroke(selected ? Theme.primary : Theme.line))
+    private func key(_ c: String) -> KeyPress.Result {
+        guard let k = selected else { return .ignored }
+        let ids = flat.map(\.id)
+        let i = ids.firstIndex(of: k.id) ?? 0
+        switch c {
+        case "j": store.expandedAsk = ids[min(i + 1, ids.count - 1)]
+        case "k": store.expandedAsk = ids[max(i - 1, 0)]
+        case "e" where k.isOpen: store.run(["asks", "dismiss", String(k.id)])
+        case "g": store.jump(k)
+        default:
+            guard let n = Int(c), k.isOpen, let opts = k.options, opts.indices.contains(n - 1) else { return .ignored }
+            store.submit(k, opts[n - 1])
         }
-        .buttonStyle(.plain)
-    }
-
-    private var list: some View {
-        let open = world.openAsks.map(\.id)
-        return VStack(spacing: 8) {
-            ForEach(shown) { k in
-                AskCard(ask: k, expanded: store.expandedAsk == k.id,
-                        canUp: k.isOpen && open.first != k.id,
-                        canDown: k.isOpen && open.last != k.id,
-                        onMove: { move(k.id, by: $0) })
-            }
-        }
-        .frame(maxWidth: 920, alignment: .leading)
+        return .handled
     }
 
     /// Reorder within the open asks and persist the full order (`asks order
@@ -94,132 +128,202 @@ struct DeckView: View {
     }
 }
 
-private struct AskCard: View {
+/// Every agent, grouped by battlespace, with its open-ask count; click one
+/// to show only its asks (click again for all).
+private struct AgentStrip: View {
+    @Environment(Store.self) private var store
+    @Environment(\.isSnapshot) private var isSnapshot
+    @Binding var filter: String?
+
+    var body: some View {
+        if isSnapshot { strip } else { ScrollView(.horizontal, showsIndicators: false) { strip } }
+    }
+
+    private var strip: some View {
+        let w = store.world
+        let lanes = w.lanes.filter { l in w.allAgents.contains { $0.ws == l.ws } }
+        return HStack(spacing: 12) {
+                ForEach(lanes) { l in
+                    HStack(spacing: 4) {
+                        Text("\(l.bs) · \(w.label(ws: l.ws))").font(.caption.weight(.semibold))
+                        ForEach(w.allAgents.filter { $0.ws == l.ws }) { a in
+                            let n = w.openAsks.filter { $0.session == a.session }.count
+                            Button { filter = filter == a.session ? nil : a.session } label: {
+                                HStack(spacing: 4) {
+                                    BotIcon(kind: a.harness, status: a.state, size: 12)
+                                    Text(a.name ?? a.harness).font(Theme.mono)
+                                    if n > 0 {
+                                        Text("\(n)").font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(Theme.bg)
+                                            .padding(.horizontal, 5)
+                                            .background(Capsule().fill(Theme.waiting))
+                                    }
+                                }
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(RoundedRectangle(cornerRadius: 5)
+                                    .fill(filter == a.session ? Theme.card : .clear))
+                                .overlay(RoundedRectangle(cornerRadius: 5)
+                                    .stroke(filter == a.session ? Theme.primary : .clear))
+                            }
+                            .buttonStyle(.plain)
+                            .help(filter == a.session ? "Show every agent's asks" : "Show only \(a.name ?? "this agent")'s asks")
+                        }
+                    }
+                    .padding(.trailing, 12)
+                    .overlay(alignment: .trailing) { Rectangle().fill(Theme.line).frame(width: 1) }
+                }
+        }
+    }
+}
+
+/// One line per ask: urgency bar, type glyph, title; agent · lane · note
+/// underneath; age and blocking / option count at the right.
+private struct QueueRow: View {
     @Environment(Store.self) private var store
     var ask: Ask
-    var expanded: Bool
-    var canUp: Bool
-    var canDown: Bool
-    var onMove: (Int) -> Void
+    var selected: Bool
+
+    var body: some View {
+        let asker = store.world.agent(session: ask.session)
+        HStack(alignment: .center, spacing: 8) {
+            Rectangle().fill(Theme.urgency(ask.urgency)).frame(width: 3)
+            Text(askGlyph(ask.type)).font(.system(.caption, design: .monospaced).weight(.semibold))
+                .foregroundStyle(Theme.muted).frame(width: 12)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(ask.title ?? "(untitled)").font(.callout).lineLimit(1)
+                Text([asker?.name ?? ask.kind ?? "agent", store.world.label(ws: ask.ws), ask.note.flatMap { $0.isEmpty ? nil : "note: \($0)" }]
+                        .compactMap { $0 }.joined(separator: " · "))
+                    .font(Theme.mono).foregroundStyle(Theme.muted).lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            VStack(alignment: .trailing, spacing: 2) {
+                if let c = ask.created { Text(fmtAge(Date().timeIntervalSince1970 - c)).font(Theme.mono).foregroundStyle(Theme.muted) }
+                if ask.isBlocking {
+                    Text("▹ blocking").font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.thinking)
+                } else if let n = ask.options?.count, n > 0, ask.isOpen {
+                    Text("\(n) opts").font(Theme.mono).foregroundStyle(Theme.muted)
+                } else if !ask.isOpen {
+                    Text(ask.delivered_at != nil ? "delivered" : "awaiting pickup").font(Theme.mono).foregroundStyle(Theme.muted)
+                }
+            }
+            .padding(.trailing, 10)
+        }
+        .frame(height: 44)
+        .background(selected ? Theme.card : .clear)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+        .opacity(ask.isOpen ? 1 : 0.55)
+        .contentShape(Rectangle())
+    }
+}
+
+/// The selected ask, always fully open: who, the Markdown body, options
+/// (numbered for the keyboard), the reply box and the actions.
+private struct ReadingPane: View {
+    @Environment(Store.self) private var store
+    @Environment(\.isSnapshot) private var isSnapshot
+    var ask: Ask
+    var order: [Int]
+    var onMove: (Int, Int) -> Void
     @State private var draft = ""
     @State private var saveTask: Task<Void, Never>?
-    @Environment(\.isSnapshot) private var isSnapshot
+    @FocusState private var replyFocused: Bool
 
     private var asker: Agent? { store.world.agent(session: ask.session) }
-
     private var willWake: Bool { store.willWake(ask) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            head
-            meta
-            if expanded { detail }
+        let content = VStack(alignment: .leading, spacing: 12) {
+            who
+            Text(ask.title ?? "(untitled)").font(.title3.weight(.semibold))
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            MarkdownView(source: ask.body ?? "").fixedSize(horizontal: false, vertical: true)
+            if ask.isOpen { openControls } else { closedControls }
         }
-        .padding(10)
-        .padding(.leading, 3)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Theme.card))
-        .overlay(alignment: .leading) { Rectangle().fill(Theme.urgency(ask.urgency)).frame(width: 3) }
-        .clipShape(RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.line))
-        .opacity(ask.isOpen ? 1 : 0.7)
-        .onAppear { draft = ask.isOpen ? (ask.answer ?? "") : "" }
+        .padding(18)
+        .frame(maxWidth: 820, alignment: .leading)
+        Group { if isSnapshot { content } else { ScrollView { content } } }
+            .onAppear { draft = ask.isOpen ? (ask.answer ?? "") : "" }
+            .onKeyPress(characters: .init(charactersIn: "r"), phases: .down) { _ in
+                guard ask.isOpen, ask.type != "notify", !replyFocused else { return .ignored }
+                replyFocused = true
+                return .handled
+            }
     }
 
-    private var head: some View {
-        HStack(spacing: 10) {
-            Text(askGlyph(ask.type)).font(.system(.body, design: .monospaced).weight(.semibold))
-                .foregroundStyle(Theme.muted).frame(width: 16)
-            Text(ask.title ?? "(untitled)").font(.body.weight(.medium)).lineLimit(expanded ? nil : 1)
-                .textSelection(.enabled)
+    private var who: some View {
+        HStack(spacing: 6) {
+            BotIcon(kind: ask.kind ?? "claude", status: asker?.state ?? .waiting, size: 16)
+            Text(asker?.name ?? ask.kind ?? "agent").font(.callout.weight(.semibold))
+            Text("\(store.world.label(ws: ask.ws)) · \(asker?.state.label ?? "session ended")")
+                .font(Theme.mono).foregroundStyle(Theme.muted)
+            Chip(text: "#\(ask.id)")
+            if let u = ask.urgency { Chip(text: u, color: Theme.urgency(u)) }
+            if ask.isBlocking { Chip(text: "▹ waiting on you", color: Theme.thinking) }
+            if let m = ask.estimate_min, m > 0 { Chip(text: "~\(Int(m))m of you") }
+            if let c = ask.created { Chip(text: fmtAge(Date().timeIntervalSince1970 - c) + " ago") }
+            if let n = ask.note, !n.isEmpty { Chip(text: "note: \(n)", color: Theme.primary) }
             Spacer()
             if ask.isOpen {
-                Button { onMove(-1) } label: { Image(systemName: "chevron.up") }
-                    .buttonStyle(.bsIcon).disabled(!canUp).help("Move up")
-                Button { onMove(1) } label: { Image(systemName: "chevron.down") }
-                    .buttonStyle(.bsIcon).disabled(!canDown).help("Move down")
-            }
-            // Jump needs a LIVE tracked asker: an ask can outlive its session,
-            // or carry an empty session when the poster's identity didn't
-            // resolve (bsctl still accepts it) — there is no window to go to.
-            Button("Jump ↵") { store.jump(ask) }
-                .buttonStyle(.bs).disabled(asker == nil)
-                .help(asker == nil ? "The asking session has ended or was never tracked, so there is no window to jump to."
-                                   : "Jump to the asking agent's window and clear this from the queue")
-            Button(expanded ? "Collapse" : "Open") { store.expandedAsk = expanded ? nil : ask.id }
-                .buttonStyle(.bs)
-            Button { store.run(["asks", "dismiss", String(ask.id)]) } label: { Image(systemName: "xmark") }
-                .buttonStyle(.bsIcon).help("Dismiss")
-        }
-    }
-
-    private var meta: some View {
-        HStack(spacing: 6) {
-            Chip(text: store.world.label(ws: ask.ws))
-            HStack(spacing: 4) {
-                BotIcon(kind: ask.kind ?? "claude", status: asker?.state ?? .waiting, size: 12)
-                Text(asker?.name ?? ask.kind ?? "agent").font(Theme.mono).foregroundStyle(Theme.muted)
-            }
-            .padding(.horizontal, 5).padding(.vertical, 1)
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Theme.line))
-            Chip(text: "#\(ask.id)")
-            if let c = ask.created { Chip(text: fmtAge(Date().timeIntervalSince1970 - c) + " ago") }
-            if let u = ask.urgency { Chip(text: u, color: Theme.urgency(u)) }
-            if let m = ask.estimate_min, m > 0 { Chip(text: "~\(Int(m))m of you") }
-            if ask.isBlocking { Chip(text: "▹ BLOCKING", color: Theme.thinking) }
-            if let n = ask.note, !n.isEmpty { Chip(text: "note: \(n)", color: Theme.primary) }
-            if !ask.isOpen {
-                Chip(text: ask.delivered_at != nil ? "delivered ✓" : "answered — awaiting pickup",
-                     color: ask.delivered_at != nil ? Theme.thinking : Theme.primary)
+                Button { onMove(ask.id, -1) } label: { Image(systemName: "chevron.up") }
+                    .buttonStyle(.bsIcon).disabled(order.first == ask.id).help("Move up the queue")
+                Button { onMove(ask.id, 1) } label: { Image(systemName: "chevron.down") }
+                    .buttonStyle(.bsIcon).disabled(order.last == ask.id).help("Move down the queue")
             }
         }
     }
 
-    @ViewBuilder private var detail: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    @ViewBuilder private var openControls: some View {
+        if ask.type == "notify" {
             HStack(spacing: 6) {
-                BotIcon(kind: ask.kind ?? "claude", status: asker?.state ?? .waiting, size: 12)
-                Text("\(ask.kind ?? "agent") · \(store.world.label(ws: ask.ws)) · "
-                     + (ask.isBlocking ? "waiting on you" : (asker?.state.label ?? "session ended")))
-                    .font(Theme.mono).foregroundStyle(Theme.muted)
+                Button("Got it  e") { store.run(["asks", "dismiss", String(ask.id)]) }.buttonStyle(.bsPrimary)
+                jumpButton
             }
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            Divider()
-            MarkdownView(source: ask.body ?? "")
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(10)
-        }
-        .background(RoundedRectangle(cornerRadius: 7).fill(Theme.term))
-        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.line))
-
-        if ask.isOpen {
-            if ask.type == "notify" {
-                Button("Got it") { store.run(["asks", "dismiss", String(ask.id)]) }
-                    .buttonStyle(.bsPrimary)
-            } else {
-                if let opts = ask.options, !opts.isEmpty {
-                    HStack { ForEach(opts, id: \.self) { o in Button(o) { submit(o) }.buttonStyle(.bs) } }
-                }
-                replyBox
-                HStack(spacing: 6) {
-                    Button(willWake ? "Trigger ↵" : "Enqueue ↵") { submit(draft) }
-                        .buttonStyle(.bsPrimary)
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .help(willWake ? "The agent is idle: answer and wake it."
-                                       : "The agent collects this at its next turn (or its blocking call returns it).")
-                    ForEach(["working on it", "later", "your call", "need detail"], id: \.self) { tag in
-                        Button(tag) { store.run(["asks", "note", String(ask.id), tag]) }.buttonStyle(.bs)
+        } else {
+            if let opts = ask.options, !opts.isEmpty {
+                FlowRow(spacing: 6) {
+                    ForEach(Array(opts.enumerated()), id: \.offset) { i, o in
+                        Button { submit(o) } label: {
+                            HStack(spacing: 6) {
+                                if i < 9 { Text("\(i + 1)").font(Theme.mono).foregroundStyle(Theme.muted) }
+                                Text(o)
+                            }
+                        }
+                        .buttonStyle(.bs)
                     }
                 }
             }
-        } else {
-            HStack {
-                Text("Answer: " + ((ask.answer ?? "").isEmpty ? "(acknowledged)" : ask.answer!))
-                    .font(.callout).foregroundStyle(Theme.muted)
-                Spacer()
-                Button("Reopen") { store.run(["asks", "reopen", String(ask.id)]) }.buttonStyle(.bs)
+            replyBox
+            HStack(spacing: 6) {
+                Button(willWake ? "Trigger  ⌘↵" : "Enqueue  ⌘↵") { submit(draft) }
+                    .buttonStyle(.bsPrimary)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help(willWake ? "The agent is idle: answer and wake it."
+                                   : "The agent collects this at its next turn (or its blocking call returns it).")
+                jumpButton
+                ForEach(["working on it", "later", "your call", "need detail"], id: \.self) { tag in
+                    Button(tag) { store.run(["asks", "note", String(ask.id), tag]) }.buttonStyle(.bs)
+                }
+                Button("Dismiss  e") { store.run(["asks", "dismiss", String(ask.id)]) }.buttonStyle(.bs)
             }
         }
+    }
+
+    private var closedControls: some View {
+        HStack {
+            Text("Answer: " + ((ask.answer ?? "").isEmpty ? "(acknowledged)" : ask.answer!))
+                .font(.callout).foregroundStyle(Theme.muted).textSelection(.enabled)
+            Spacer()
+            Button("Reopen") { store.run(["asks", "reopen", String(ask.id)]) }.buttonStyle(.bs)
+        }
+    }
+
+    // Jump needs a LIVE tracked asker: an ask can outlive its session, or
+    // carry an empty session when the poster's identity didn't resolve.
+    private var jumpButton: some View {
+        Button("Jump  g") { store.jump(ask) }
+            .buttonStyle(.bs).disabled(asker == nil)
+            .help(asker == nil ? "The asking session has ended or was never tracked, so there is no window to jump to."
+                               : "Jump to the asking agent's window and clear this from the queue")
     }
 
     /// The reply box. Offscreen (--snapshot) the native editor can't draw, so
@@ -227,7 +331,7 @@ private struct AskCard: View {
     @ViewBuilder private var replyBox: some View {
         Group {
             if isSnapshot {
-                Text(draft.isEmpty ? "Type a reply. Drafts save as you type." : draft)
+                Text(draft.isEmpty ? "Reply… (r to focus, ⌘↵ to send). Drafts save as you type." : draft)
                     .font(.system(.callout, design: .monospaced))
                     .foregroundStyle(draft.isEmpty ? Theme.muted : Theme.fg)
                     .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
@@ -238,11 +342,13 @@ private struct AskCard: View {
                     .frame(minHeight: 64)
                     .scrollContentBackground(.hidden)
                     .padding(4)
+                    .focused($replyFocused)
+                    .onExitCommand { replyFocused = false }
                     .onChange(of: draft) { _, text in autosave(text) }
             }
         }
         .background(RoundedRectangle(cornerRadius: 7).fill(Theme.term))
-        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.line))
+        .overlay(RoundedRectangle(cornerRadius: 7).stroke(replyFocused ? Theme.primary : Theme.line))
     }
 
     /// Draft auto-save: `asks reply` WITHOUT completing (a blocked asker stays
@@ -260,7 +366,40 @@ private struct AskCard: View {
     private func submit(_ text: String) {
         saveTask?.cancel()
         store.submit(ask, text)
-        store.expandedAsk = nil
+    }
+}
+
+/// Buttons that wrap onto further lines instead of overflowing.
+struct FlowRow: Layout {
+    var spacing: CGFloat = 6
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(proposal.width ?? .infinity, subviews)
+        return CGSize(width: rows.map(\.width).max() ?? 0,
+                      height: rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(rows.count - 1, 0)))
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in arrange(bounds.width, subviews) {
+            var x = bounds.minX
+            for i in row.items {
+                let s = subviews[i].sizeThatFits(.unspecified)
+                subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
+                x += s.width + spacing
+            }
+            y += row.height + spacing
+        }
+    }
+    private func arrange(_ width: CGFloat, _ subviews: Subviews) -> [(items: [Int], width: CGFloat, height: CGFloat)] {
+        var rows: [(items: [Int], width: CGFloat, height: CGFloat)] = []
+        var cur: (items: [Int], width: CGFloat, height: CGFloat) = ([], 0, 0)
+        for i in subviews.indices {
+            let s = subviews[i].sizeThatFits(.unspecified)
+            let w = cur.items.isEmpty ? s.width : cur.width + spacing + s.width
+            if w > width, !cur.items.isEmpty { rows.append(cur); cur = ([i], s.width, s.height) }
+            else { cur = (cur.items + [i], w, max(cur.height, s.height)) }
+        }
+        if !cur.items.isEmpty { rows.append(cur) }
+        return rows
     }
 }
 
