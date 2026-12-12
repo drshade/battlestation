@@ -275,35 +275,25 @@ private struct ReadingPane: View {
     @ViewBuilder private var openControls: some View {
         if ask.type == "notify" {
             HStack(spacing: 6) {
-                Button("Got it  e") { store.run(["asks", "dismiss", String(ask.id)]) }.buttonStyle(.bsPrimary)
+                Button { store.run(["asks", "dismiss", String(ask.id)]) } label: { KeyLabel("Got it", key: "e") }
+                    .buttonStyle(.bsPrimary)
                 jumpButton
             }
         } else {
             if let opts = ask.options, !opts.isEmpty {
                 FlowRow(spacing: 6) {
                     ForEach(Array(opts.enumerated()), id: \.offset) { i, o in
-                        Button { submit(o) } label: {
-                            HStack(spacing: 6) {
-                                if i < 9 { Text("\(i + 1)").font(Theme.mono).foregroundStyle(Theme.muted) }
-                                Text(o)
-                            }
-                        }
-                        .buttonStyle(.bs)
+                        Button { submit(o) } label: { KeyLabel(o, key: i < 9 ? "\(i + 1)" : nil) }
+                            .buttonStyle(.bs)
                     }
                 }
             }
             replyBox
-            HStack(spacing: 6) {
-                Button(willWake ? "Trigger  ⌘↵" : "Enqueue  ⌘↵") { submit(draft) }
-                    .buttonStyle(.bsPrimary)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .help(willWake ? "The agent is idle: answer and wake it."
-                                   : "The agent collects this at its next turn (or its blocking call returns it).")
-                jumpButton
-                ForEach(["working on it", "later", "your call", "need detail"], id: \.self) { tag in
-                    Button(tag) { store.run(["asks", "note", String(ask.id), tag]) }.buttonStyle(.bs)
-                }
-                Button("Dismiss  e") { store.run(["asks", "dismiss", String(ask.id)]) }.buttonStyle(.bs)
+            // Actions (keyed) on the left; notes — a status for the agent,
+            // not an answer — set apart on the right, or below when narrow.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { actions; Spacer(minLength: 16); notes }
+                VStack(alignment: .leading, spacing: 8) { actions; notes }
             }
         }
     }
@@ -317,10 +307,42 @@ private struct ReadingPane: View {
         }
     }
 
+    private var actions: some View {
+        HStack(spacing: 6) {
+            Button { submit(draft) } label: { KeyLabel(willWake ? "Trigger" : "Enqueue", key: "⌘↵") }
+                .buttonStyle(.bsPrimary)
+                .keyboardShortcut(.return, modifiers: .command)
+                .help(willWake ? "The agent is idle: answer and wake it."
+                               : "The agent collects this at its next turn (or its blocking call returns it).")
+            jumpButton
+            Button { store.run(["asks", "dismiss", String(ask.id)]) } label: { KeyLabel("Dismiss", key: "e") }
+                .buttonStyle(.bs)
+        }
+        .fixedSize()
+    }
+
+    private var notes: some View {
+        HStack(spacing: 5) {
+            Text("Note").font(.caption).foregroundStyle(Theme.muted)
+            ForEach(["working on it", "later", "your call", "need detail"], id: \.self) { tag in
+                Button { store.run(["asks", "note", String(ask.id), tag]) } label: {
+                    Text(tag).font(.caption).lineLimit(1)
+                        .foregroundStyle(ask.note == tag ? Theme.primary : Theme.fg)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(Theme.surface))
+                        .overlay(Capsule().stroke(ask.note == tag ? Theme.primary : Theme.line))
+                }
+                .buttonStyle(.plain)
+                .help("Tell the agent where this stands, without answering it")
+            }
+        }
+        .fixedSize()
+    }
+
     // Jump needs a LIVE tracked asker: an ask can outlive its session, or
     // carry an empty session when the poster's identity didn't resolve.
     private var jumpButton: some View {
-        Button("Jump  g") { store.jump(ask) }
+        Button { store.jump(ask) } label: { KeyLabel("Jump", key: "g") }
             .buttonStyle(.bs).disabled(asker == nil)
             .help(asker == nil ? "The asking session has ended or was never tracked, so there is no window to jump to."
                                : "Jump to the asking agent's window and clear this from the queue")
@@ -366,6 +388,28 @@ private struct ReadingPane: View {
     private func submit(_ text: String) {
         saveTask?.cancel()
         store.submit(ask, text)
+    }
+}
+
+/// A button label with its keyboard shortcut as a keycap after it — the one
+/// way every shortcut is shown, so they read the same everywhere.
+struct KeyLabel: View {
+    var title: String
+    var key: String?
+    init(_ title: String, key: String?) { self.title = title; self.key = key }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Text(title).lineLimit(1)
+            if let key {
+                Text(key)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .padding(.horizontal, 4).padding(.vertical, 1)
+                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(.secondary.opacity(0.6), lineWidth: 1))
+                    .opacity(0.75)
+            }
+        }
+        .fixedSize()
     }
 }
 
