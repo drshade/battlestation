@@ -14,8 +14,10 @@ live agent, the open-asks count) and a window with three tabs:
 - **Deck** — the asks queue as an inbox: a one-line-per-ask list (filter by
   agent from the strip above it), and the selected ask always open beside
   it with its Markdown body, options, reply draft, Trigger/Enqueue, note
-  tags, dismiss and reopen. Keyboard: j/k move, 1–9 pick an option, r
-  reply, ⌘↵ send, e dismiss, g jump. The counterpart of the Linux panel
+  tags, dismiss and reopen. Keyboard, all on ⌘ so typing a reply never
+  fires one: ⌘J/⌘K move, ⌘1–9 pick an option, ⌘R reply, ⌘↵ send, ⌘E
+  dismiss, ⌘G jump. An agent holds one card at a time — posting again
+  revises it (marked "revised", and its banner re-posted). The counterpart of the Linux panel
   (`Panel.qml`, asks mode).
 - **Links** — the Switchboard as a matrix.
 

@@ -3,14 +3,14 @@ import SwiftUI
 /// The Deck as an inbox: a dense queue on the left (one row per ask, the
 /// human's order — the stream already resolves it), the selected ask always
 /// fully open on the right. No expand/collapse step. Every control is the
-/// bsctl verb the Linux panel runs (Panel.qml, asks mode). Keyboard: j/k
-/// move, 1-9 pick an option, r reply, ⌘↵ send, e dismiss, g jump.
+/// bsctl verb the Linux panel runs (Panel.qml, asks mode). Keyboard, all on
+/// ⌘ so typing a reply can never fire one: ⌘J/⌘K move, ⌘1-9 pick an option,
+/// ⌘R reply, ⌘↵ send, ⌘E dismiss, ⌘G jump.
 struct DeckView: View {
     @Environment(Store.self) private var store
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var filter: String?
     @AppStorage("hideDelivered") private var hideDelivered = true
-    @FocusState private var listFocused: Bool
 
     private var world: World { store.world }
 
@@ -57,12 +57,10 @@ struct DeckView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 9))
             }
         }
-        .focusable()
-        .focusEffectDisabled()
-        .focused($listFocused)
-        .onAppear { listFocused = true }
-        .onKeyPress(characters: .init(charactersIn: "jkeg123456789"), phases: .down) { press in
-            key(press.characters)
+        .background {
+            // Queue navigation as key equivalents (hidden buttons).
+            Button("") { step(1) }.keyboardShortcut("j", modifiers: .command).hidden()
+            Button("") { step(-1) }.keyboardShortcut("k", modifiers: .command).hidden()
         }
     }
 
@@ -74,7 +72,7 @@ struct DeckView: View {
             if blocking > 0 {
                 Text("\(blocking) blocking").font(.subheadline).foregroundStyle(Theme.thinking)
             }
-            Text("j/k move · 1–9 answer · r reply · ⌘↵ send · e dismiss · g jump")
+            Text("⌘J/⌘K move · ⌘1–9 answer · ⌘R reply · ⌘↵ send · ⌘E dismiss · ⌘G jump")
                 .font(.caption).foregroundStyle(Theme.muted)
             Spacer()
             Toggle("Deck", isOn: Binding(get: { store.deckOn }, set: { store.setDeck($0) }))
@@ -94,27 +92,17 @@ struct DeckView: View {
                     .background(Theme.bg.opacity(0.5))
                 ForEach(items) { k in
                     QueueRow(ask: k, selected: k.id == selected?.id)
-                        .onTapGesture { store.expandedAsk = k.id; listFocused = true }
+                        .onTapGesture { store.expandedAsk = k.id }
                 }
             }
         }
         if isSnapshot { rows } else { ScrollView { rows } }
     }
 
-    private func key(_ c: String) -> KeyPress.Result {
-        guard let k = selected else { return .ignored }
+    private func step(_ d: Int) {
         let ids = flat.map(\.id)
-        let i = ids.firstIndex(of: k.id) ?? 0
-        switch c {
-        case "j": store.expandedAsk = ids[min(i + 1, ids.count - 1)]
-        case "k": store.expandedAsk = ids[max(i - 1, 0)]
-        case "e" where k.isOpen: store.run(["asks", "dismiss", String(k.id)])
-        case "g": store.jump(k)
-        default:
-            guard let n = Int(c), k.isOpen, let opts = k.options, opts.indices.contains(n - 1) else { return .ignored }
-            store.submit(k, opts[n - 1])
-        }
-        return .handled
+        guard let cur = selected?.id, let i = ids.firstIndex(of: cur) else { return }
+        store.expandedAsk = ids[min(max(i + d, 0), ids.count - 1)]
     }
 
     /// Reorder within the open asks and persist the full order (`asks order
@@ -191,7 +179,9 @@ private struct QueueRow: View {
                 .foregroundStyle(Theme.muted).frame(width: 12)
             VStack(alignment: .leading, spacing: 2) {
                 Text(ask.title ?? "(untitled)").font(.callout).lineLimit(1)
-                Text([asker?.name ?? ask.kind ?? "agent", store.world.label(ws: ask.ws), ask.note.flatMap { $0.isEmpty ? nil : "note: \($0)" }]
+                Text([asker?.name ?? ask.kind ?? "agent", store.world.label(ws: ask.ws),
+                      ask.revisionCount > 0 ? "revised" : nil,
+                      ask.note.flatMap { $0.isEmpty ? nil : "note: \($0)" }]
                         .compactMap { $0 }.joined(separator: " · "))
                     .font(Theme.mono).foregroundStyle(Theme.muted).lineLimit(1)
             }
@@ -243,10 +233,10 @@ private struct ReadingPane: View {
         .frame(maxWidth: 820, alignment: .leading)
         Group { if isSnapshot { content } else { ScrollView { content } } }
             .onAppear { draft = ask.isOpen ? (ask.answer ?? "") : "" }
-            .onKeyPress(characters: .init(charactersIn: "r"), phases: .down) { _ in
-                guard ask.isOpen, ask.type != "notify", !replyFocused else { return .ignored }
-                replyFocused = true
-                return .handled
+            .background {
+                if ask.isOpen, ask.type != "notify" {
+                    Button("") { replyFocused = true }.keyboardShortcut("r", modifiers: .command).hidden()
+                }
             }
     }
 
@@ -261,6 +251,11 @@ private struct ReadingPane: View {
             if ask.isBlocking { Chip(text: "▹ waiting on you", color: Theme.thinking) }
             if let m = ask.estimate_min, m > 0 { Chip(text: "~\(Int(m))m of you") }
             if let c = ask.created { Chip(text: fmtAge(Date().timeIntervalSince1970 - c) + " ago") }
+            if ask.revisionCount > 0, let r = ask.revised_at {
+                Chip(text: "revised \(ask.revisionCount > 1 ? "×\(ask.revisionCount) " : "")\(fmtAge(Date().timeIntervalSince1970 - r)) ago",
+                     color: Theme.primary)
+                    .help("The agent updated this card instead of posting another (one card per agent).")
+            }
             if let n = ask.note, !n.isEmpty { Chip(text: "note: \(n)", color: Theme.primary) }
             Spacer()
             if ask.isOpen {
@@ -275,16 +270,18 @@ private struct ReadingPane: View {
     @ViewBuilder private var openControls: some View {
         if ask.type == "notify" {
             HStack(spacing: 6) {
-                Button { store.run(["asks", "dismiss", String(ask.id)]) } label: { KeyLabel("Got it", key: "e") }
+                Button { store.run(["asks", "dismiss", String(ask.id)]) } label: { KeyLabel("Got it", key: "⌘E") }
                     .buttonStyle(.bsPrimary)
+                    .keyboardShortcut("e", modifiers: .command)
                 jumpButton
             }
         } else {
             if let opts = ask.options, !opts.isEmpty {
                 FlowRow(spacing: 6) {
                     ForEach(Array(opts.enumerated()), id: \.offset) { i, o in
-                        Button { submit(o) } label: { KeyLabel(o, key: i < 9 ? "\(i + 1)" : nil) }
+                        Button { submit(o) } label: { KeyLabel(o, key: i < 9 ? "⌘\(i + 1)" : nil) }
                             .buttonStyle(.bs)
+                            .commandKey(i < 9 ? Character("\(i + 1)") : nil)
                     }
                 }
             }
@@ -315,8 +312,9 @@ private struct ReadingPane: View {
                 .help(willWake ? "The agent is idle: answer and wake it."
                                : "The agent collects this at its next turn (or its blocking call returns it).")
             jumpButton
-            Button { store.run(["asks", "dismiss", String(ask.id)]) } label: { KeyLabel("Dismiss", key: "e") }
+            Button { store.run(["asks", "dismiss", String(ask.id)]) } label: { KeyLabel("Dismiss", key: "⌘E") }
                 .buttonStyle(.bs)
+                .keyboardShortcut("e", modifiers: .command)
         }
         .fixedSize()
     }
@@ -342,7 +340,8 @@ private struct ReadingPane: View {
     // Jump needs a LIVE tracked asker: an ask can outlive its session, or
     // carry an empty session when the poster's identity didn't resolve.
     private var jumpButton: some View {
-        Button { store.jump(ask) } label: { KeyLabel("Jump", key: "g") }
+        Button { store.jump(ask) } label: { KeyLabel("Jump", key: "⌘G") }
+            .keyboardShortcut("g", modifiers: .command)
             .buttonStyle(.bs).disabled(asker == nil)
             .help(asker == nil ? "The asking session has ended or was never tracked, so there is no window to jump to."
                                : "Jump to the asking agent's window and clear this from the queue")
@@ -353,7 +352,7 @@ private struct ReadingPane: View {
     @ViewBuilder private var replyBox: some View {
         Group {
             if isSnapshot {
-                Text(draft.isEmpty ? "Reply… (r to focus, ⌘↵ to send). Drafts save as you type." : draft)
+                Text(draft.isEmpty ? "Reply… (⌘R to focus, ⌘↵ to send). Drafts save as you type." : draft)
                     .font(.system(.callout, design: .monospaced))
                     .foregroundStyle(draft.isEmpty ? Theme.muted : Theme.fg)
                     .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
@@ -410,6 +409,13 @@ struct KeyLabel: View {
             }
         }
         .fixedSize()
+    }
+}
+
+extension View {
+    /// ⌘<key> when there is a key; nothing otherwise (options past the 9th).
+    @ViewBuilder func commandKey(_ key: Character?) -> some View {
+        if let key { keyboardShortcut(KeyEquivalent(key), modifiers: .command) } else { self }
     }
 }
 
