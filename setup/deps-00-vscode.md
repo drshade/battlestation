@@ -1,8 +1,13 @@
-# vscode (default editor)
+# Code - OSS
 
-The editor on this machine. The CachyOS/Arch package is `code` (the
-freely-licensed OSS build):
+## Haskell formatting
+
+Install the standalone formatter and its editor integration. Some Haskell
+Language Server builds omit the stylish-haskell plugin. The extension runs
+the formatter from `$HOME/.cabal/bin` because GUI launches can omit that
+directory from `PATH`.
 
 ```sh
-sudo pacman -S code
+cabal install stylish-haskell
+code --install-extension simkimsia.custom-local-formatters
 ```

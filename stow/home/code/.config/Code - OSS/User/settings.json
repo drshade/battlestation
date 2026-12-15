@@ -4,5 +4,18 @@
     "chat.titleBar.signIn.enabled": false,
     "claudeCode.preferredLocation": "panel",
     "workbench.secondarySideBar.defaultVisibility": "hidden",
-    "haskell.manageHLS": "PATH"
+    "haskell.manageHLS": "PATH",
+    "editor.formatOnSave": true,
+    "haskell.formattingProvider": "none",
+    "customLocalFormatters.formatters": [
+        {
+            "command": "$HOME/.cabal/bin/stylish-haskell",
+            "languages": [
+                "haskell"
+            ]
+        }
+    ],
+    "[haskell]": {
+        "editor.defaultFormatter": "simkimsia.custom-local-formatters"
+    }
 }
