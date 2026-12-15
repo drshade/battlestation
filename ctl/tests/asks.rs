@@ -84,6 +84,7 @@ impl TestEnv {
         );
         assert_eq!(code, 0, "post failed: {err}");
         out.trim()
+            .trim_end_matches(" (revised)")
             .strip_prefix("ask ")
             .unwrap_or_else(|| panic!("post must print `ask <id>`, got {out:?}"))
             .parse()
@@ -578,8 +579,10 @@ fn inbox_delivers_once_and_stamps() {
     let env = TestEnv::new("inbox");
     let mine = env.post("Pick a color", &["--session", "s-me", "--option", "red"]);
     let theirs = env.post("Foreign ask", &["--session", "s-other"]);
-    let open_mine = env.post("Still open", &["--session", "s-me"]);
     assert_eq!(env.run(&["asks", "answer", &mine.to_string(), "red"]).0, 0);
+    // posted after the first is answered, so it is a new card, not a revision
+    let open_mine = env.post("Still open", &["--session", "s-me"]);
+    assert_ne!(open_mine, mine);
     assert_eq!(
         env.run(&["asks", "answer", &theirs.to_string(), "blue"]).0,
         0
@@ -671,4 +674,57 @@ fn wm_cmd() -> Command {
     let mut c = Command::new(BIN);
     c.env("BSCTL_WM", "hyprland");
     c
+}
+
+#[test]
+fn an_agent_with_an_open_card_revises_it_instead_of_adding_one() {
+    let env = TestEnv::new("revise");
+    let first = env.post(
+        "Pick a color",
+        &["--session", "s-me", "--option", "red", "--urgency", "low"],
+    );
+    let other = env.post("Foreign ask", &["--session", "s-other"]);
+    assert_eq!(
+        env.run(&["asks", "note", &first.to_string(), "working on it"])
+            .0,
+        0
+    );
+    // the same session posts again while #first is open: same card, new content
+    let (code, out, _) = env.run(&[
+        "asks",
+        "post",
+        "--type",
+        "notify",
+        "--title",
+        "Picked blue myself",
+        "--body",
+        "No answer needed now.",
+        "--session",
+        "s-me",
+        "--urgency",
+        "high",
+    ]);
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), format!("ask {first} (revised)"));
+    let q = env.queue_json(&[]);
+    let rows = q.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "still one card per agent: {q}");
+    let r = rows.iter().find(|r| r["id"] == first).unwrap();
+    assert_eq!(r["title"], "Picked blue myself");
+    assert_eq!(r["type"], "notify");
+    assert_eq!(r["urgency"], "high");
+    assert_eq!(r["options"], serde_json::json!([]));
+    assert_eq!(r["revisions"], 1);
+    assert!(r["revised_at"].as_f64().is_some());
+    // the human's side survives: note, and the queue position (same id)
+    assert_eq!(r["note"], "working on it");
+    assert_eq!(rows[0]["id"], first, "kept its place ahead of #{other}");
+    // once answered, the next post is a new card again
+    assert_eq!(env.run(&["asks", "complete", &first.to_string()]).0, 0);
+    let next = env.post("Another question", &["--session", "s-me"]);
+    assert_ne!(next, first);
+    // an unresolved poster (no session) never merges
+    let a = env.post("Anon one", &[]);
+    let b = env.post("Anon two", &[]);
+    assert_ne!(a, b);
 }

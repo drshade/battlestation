@@ -293,9 +293,33 @@ fn modify(verb: &str, id: i64, f: impl FnOnce(&mut Value) -> Result<(), String>)
 
 // ---- verbs ---------------------------------------------------------------------
 
-/// Append one ask and return its id — the write path shared by `asks post`
-/// and the MCP server (which owns stdout as its protocol channel and must
-/// never have an id printed under it).
+/// What [`create`] did: a new ask, or a revision of the poster's open one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Posted {
+    New(i64),
+    Revised(i64),
+}
+
+impl Posted {
+    pub fn id(self) -> i64 {
+        match self {
+            Posted::New(id) | Posted::Revised(id) => id,
+        }
+    }
+}
+
+/// Post one ask — the write path shared by `asks post` and the MCP server
+/// (which owns stdout as its protocol channel and must never have an id
+/// printed under it).
+///
+/// ONE OPEN ITEM PER AGENT: when `session` already has an open ask, that
+/// ask is REVISED in place rather than a second card added — its content
+/// (type, title, body, options, urgency, estimate) is replaced by this
+/// post, `revisions` counts up and `revised_at` is stamped. The id, the
+/// human's queue position, note and draft reply survive, so the Deck shows
+/// one current card per agent. An empty session (identity unresolved)
+/// never merges. Should several open asks exist for a session (posted
+/// before this rule), the newest is the one revised.
 #[allow(clippy::too_many_arguments)]
 pub fn create(
     ask_type: &str,
@@ -307,36 +331,67 @@ pub fn create(
     kind: &str,
     session: &str,
     ws: Option<i64>,
-) -> Result<i64, String> {
+) -> Result<Posted, String> {
     with_store_lock(|| {
         let (next, mut asks) = load();
-        asks.push(json!({
-            "id": next,
-            "session": session,
-            "kind": kind,
-            "ws": ws,
-            "type": ask_type,
-            "title": title,
-            "body": body,
-            "options": options,
-            "urgency": urgency,
-            "estimate_min": estimate_min,
-            "note": "",
-            "state": "open",
-            "answer": Value::Null,
-            "created": sys::now_f64(),
-            "answered_at": Value::Null,
-            "delivered_at": Value::Null,
-            "waiting_pid": Value::Null,
-        }));
-        match save(next + 1, &asks) {
-            Ok(()) => Ok(next),
+        let open_mine = (!session.is_empty())
+            .then(|| {
+                asks.iter_mut()
+                    .filter(|r| {
+                        proto::field(r, "session") == session && proto::field(r, "state") == "open"
+                    })
+                    .max_by_key(|r| r.get("id").and_then(Value::as_i64).unwrap_or(0))
+            })
+            .flatten();
+        let (next_after, posted) = if let Some(r) = open_mine {
+            let id = r.get("id").and_then(Value::as_i64).unwrap_or(0);
+            let revisions = r.get("revisions").and_then(Value::as_i64).unwrap_or(0) + 1;
+            for (k, v) in [
+                ("type", json!(ask_type)),
+                ("title", json!(title)),
+                ("body", json!(body)),
+                ("options", json!(options)),
+                ("urgency", json!(urgency)),
+                ("estimate_min", json!(estimate_min)),
+                ("kind", json!(kind)),
+                ("ws", json!(ws)),
+                ("revisions", json!(revisions)),
+                ("revised_at", json!(sys::now_f64())),
+            ] {
+                r[k] = v;
+            }
+            (next, Posted::Revised(id))
+        } else {
+            asks.push(json!({
+                "id": next,
+                "session": session,
+                "kind": kind,
+                "ws": ws,
+                "type": ask_type,
+                "title": title,
+                "body": body,
+                "options": options,
+                "urgency": urgency,
+                "estimate_min": estimate_min,
+                "note": "",
+                "state": "open",
+                "answer": Value::Null,
+                "created": sys::now_f64(),
+                "answered_at": Value::Null,
+                "delivered_at": Value::Null,
+                "waiting_pid": Value::Null,
+            }));
+            (next + 1, Posted::New(next))
+        };
+        match save(next_after, &asks) {
+            Ok(()) => Ok(posted),
             Err(e) => Err(format!("{}: {e}", store_file().display())),
         }
     })
 }
 
-/// `asks post` — append one ask, print its id (`ask 7`). The MCP server is
+/// `asks post` — post one ask ([`create`]: a session with an open ask
+/// revises it), print its id (`ask 7`, or `ask 7 (revised)`). The MCP server is
 /// the usual writer (via [`create`]) and fills session/kind/ws from the
 /// calling harness; the flags exist for shell agents and tests.
 #[allow(clippy::too_many_arguments)]
@@ -362,8 +417,12 @@ pub fn post(
         session,
         ws,
     ) {
-        Ok(id) => {
+        Ok(Posted::New(id)) => {
             println!("ask {id}");
+            0
+        }
+        Ok(Posted::Revised(id)) => {
+            println!("ask {id} (revised)");
             0
         }
         Err(e) => {

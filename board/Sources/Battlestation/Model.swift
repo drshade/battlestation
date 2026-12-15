@@ -128,7 +128,11 @@ struct Ask: Decodable, Equatable, Identifiable {
     var answered_at: Double?
     var delivered_at: Double?
     var blocking: Bool?
+    /// How many times the agent has revised this card (one open card per agent).
+    var revisions: Int?
+    var revised_at: Double?
     var isOpen: Bool { state == "open" }
+    var revisionCount: Int { revisions ?? 0 }
     var isBlocking: Bool { blocking == true }
 }
 

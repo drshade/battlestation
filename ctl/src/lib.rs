@@ -241,13 +241,24 @@
 //! neither survives a reboot. Two files: `asks.json`, one object
 //! `{"next_id": <int>, "asks": [{id, session, kind, ws, type, title,
 //! body, options, urgency, estimate_min, note, state, answer, created,
-//! answered_at, delivered_at, waiting_pid}]}` written atomically (a
+//! answered_at, delivered_at, waiting_pid, revisions?, revised_at?}]}`
+//! written atomically (a
 //! corrupt store reads as fresh — the ids it named are gone with it);
 //! and `order`, the
 //! HUMAN's queue order (ask ids, map-file format). Writers hold a
 //! blocking exclusive flock on `<dir>/.lock` across read-modify-write;
 //! readers ride the atomic renames lock-free (the map/prefs locking
 //! rule).
+//!
+//! ONE OPEN CARD PER AGENT. A post from a session that already has an open
+//! ask REVISES that ask in place ([`asks::create`]): type, title, body,
+//! options, urgency and estimate are replaced, `revisions` counts up and
+//! `revised_at` is stamped; the id — hence the human's queue position — and
+//! the human's note and draft survive. The Deck then shows one current card
+//! per agent rather than a pile of superseded ones, so the MCP tools tell
+//! agents to make every post the complete current picture. An empty session
+//! (identity unresolved) never merges; once the card is answered, the next
+//! post is a new card.
 //!
 //! TWO OWNERSHIP NAMESPACES, never one field. Agents own `urgency`
 //! (low|medium|high) and `estimate_min` (their estimate of HUMAN minutes

@@ -13,7 +13,8 @@ import Foundation
 final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     private let store: Store
     private let open: (Int) -> Void
-    private var known: Set<Int>?
+    /// Open ask id -> its revision count, as of the last world.
+    private var known: [Int: Int]?
     private let center = UNUserNotificationCenter.current()
 
     private enum ID {
@@ -50,11 +51,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     /// Called on every new world.
     func update(_ world: World) {
         let open = world.openAsks
-        let ids = Set(open.map(\.id))
-        defer { known = ids }
+        let seen = Dictionary(open.map { ($0.id, $0.revisionCount) }, uniquingKeysWith: { $1 })
+        defer { known = seen }
         guard let known else { return }
-        for ask in open where !known.contains(ask.id) { post(ask, world) }
-        let closed = known.subtracting(ids)
+        // New cards, and cards their agent revised (one card per agent): a
+        // revision re-posts under the same identifier, replacing the banner.
+        for ask in open where known[ask.id].map({ ask.revisionCount > $0 }) ?? true { post(ask, world) }
+        let closed = Set(known.keys).subtracting(seen.keys)
         let gone = closed.map(key)
         if !gone.isEmpty {
             let dropped = closed.compactMap { optionCategories.removeValue(forKey: $0) }
@@ -72,7 +75,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         // "agent_one · api" — who is asking, from where.
         let name = who?.name ?? who?.kind ?? ask.kind ?? "agent"
         c.title = "\(name) · \(world.label(ws: who?.ws ?? ask.ws))"
-        c.subtitle = ask.title ?? ""
+        c.subtitle = (ask.revisionCount > 0 ? "Updated: " : "") + (ask.title ?? "")
         c.body = MarkdownBlock.plain(ask.body ?? "")
         c.threadIdentifier = ask.session ?? "deck"
         c.userInfo = ["id": ask.id]

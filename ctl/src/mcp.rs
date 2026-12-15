@@ -81,6 +81,14 @@ they mean posting here with ask or notify. If a turn opens with a line like \
 an answer you were waiting on has landed and nothing else will deliver it — \
 call get_ask with that id to read it.";
 
+/// One card per agent: what a post does while the poster has an open one.
+/// One source for both posting tools' descriptions and the instructions.
+const ONE_CARD: &str = "You hold ONE card on the Deck at a time: while one of yours is \
+still open, posting again (ask or notify) REVISES that card in place — same id, \
+same place in the human's queue — instead of adding another. So make every post \
+the complete current picture: restate anything still unanswered, never just the \
+change.";
+
 /// How bodies render: the Deck and its notification banners show Markdown.
 /// One source for the field descriptions and the instructions.
 const BODY_FORMAT: &str = "Write it in Markdown — the Deck renders it: a \
@@ -108,7 +116,7 @@ pub fn tools_json() -> Value {
                  wait expires the ask stays open; the human sees the queue either way. Answers you \
                  didn't wait for are delivered into your context automatically at your next turn \
                  (where the harness supports it) — and before RE-RAISING any ask with the human, \
-                 get_ask it first: it may already be answered."),
+                 get_ask it first: it may already be answered. {ONE_CARD}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -128,13 +136,13 @@ pub fn tools_json() -> Value {
         },
         {
             "name": "notify",
-            "description": "Post a non-blocking item to the human's attention queue — THE DECK (see \
+            "description": format!("Post a non-blocking item to the human's attention queue — THE DECK (see \
                             ask): a review request, a completion report, anything the human should see \
                             even though you need no answer. This is what \"let them know via the Deck \
                             once done\" means. Post these liberally — silent completion is almost as bad \
                             as a silent assumption. Returns the ask id immediately. If the human replies, \
                             the reply reaches you like any answer: injected at your next turn (where \
-                            the harness supports it), or via get_ask — check before re-raising.",
+                            the harness supports it), or via get_ask — check before re-raising. {ONE_CARD}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -627,7 +635,7 @@ fn call_tool(
                         .collect()
                 })
                 .unwrap_or_default();
-            let id = match asks::create(
+            let posted = match asks::create(
                 ask_type,
                 s("title"),
                 s("body"),
@@ -638,18 +646,32 @@ fn call_tool(
                 &session,
                 ws,
             ) {
-                Ok(id) => id,
+                Ok(p) => p,
                 Err(e) => return done(tool_text(&format!("posting failed: {e}"), true)),
             };
+            let (id, revised) = (posted.id(), matches!(posted, asks::Posted::Revised(_)));
+            let revised_note = if revised {
+                format!(
+                    " This REVISED your open card #{id} (one card per agent) rather than adding one."
+                )
+            } else {
+                String::new()
+            };
             if name == "notify" {
-                return done(tool_text(&format!("Posted ask #{id} to the queue."), false));
+                return done(tool_text(
+                    &format!("Posted ask #{id} to the queue.{revised_note}"),
+                    false,
+                ));
             }
             let wait = effective_wait(
                 args.get("wait_secs").and_then(Value::as_u64),
                 srv.default_wait,
             );
             if wait == 0 {
-                return done(tool_text(&posted_text(id), false));
+                return done(tool_text(
+                    &format!("{}{revised_note}", posted_text(id)),
+                    false,
+                ));
             }
             // The park is PUBLISHED state: waiting_pid marks this ask as
             // holding a live turn open (readers emit it as `blocking`).
@@ -835,7 +857,7 @@ fn handle_line(line: &str, srv: &mut Srv, out: &mut impl Write) -> Flow {
                     "instructions": format!(
                         "This server is the Deck — the desktop's shared attention queue. {NORM} \
                          Use notify for anything the human should see without needing an answer. \
-                         For ask and notify bodies: {BODY_FORMAT} \
+                         For ask and notify bodies: {BODY_FORMAT} {ONE_CARD} \
                          It also provides the human-wired Switchboard: you may name your role, discover \
                          directly linked peers and exchange peer messages.{ident}"),
                 }),
