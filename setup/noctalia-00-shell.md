@@ -21,36 +21,23 @@ Restart with `Hyper+Backspace` (`scripts/restart-shell.sh`, which waits out
 the single-instance lock). `noctalia msg --help` lists every IPC verb the
 keybinds use; `noctalia msg panel-toggle <bogus>` prints the live panel ids.
 
-## Switching from a local build to the packaged shell
+## Packaged shell
 
-Use the packaged shell from [v5.8.0](https://github.com/noctalia-dev/noctalia/releases/tag/v5.8.0)
-onward. The workspace rename dialog uses its `selectAll` input property.
-Bar drag-and-drop requires plugin API 38 (v5.4.0).
-
-Check `/usr/bin/noctalia --version` directly. A local build in `~/.local/bin`
-takes precedence on PATH for both autostart and `restart-shell.sh`. Keep
-that override until the installed package reaches v5.8.0.
-
-Back up state before the first launch. A newer shell can migrate
-`settings.toml` to a format the older build rejects. Move only the local
-binary and assets aside so the stowed plugins stay in place.
-
-```sh
-backup=$(mktemp -d "$HOME/noctalia-backup.XXXXXXXX") &&
-  cp -a ~/.local/state/noctalia "$backup/state" &&
-  mv ~/.local/bin/noctalia "$backup/noctalia" &&
-  mv ~/.local/share/noctalia/assets "$backup/assets"
-```
-
-Restart with `Hyper+Backspace`. Verify workspace dragging and that typing
-in the rename dialog replaces the selected name.
+Use Noctalia [5.8.0](https://github.com/noctalia-dev/noctalia/releases/tag/v5.8.0)
+or newer. Workspace dragging needs bar drag-and-drop (plugin API 38).
+The rename dialog uses `selectAll` so typing replaces the current name.
 
 ## Leftovers from a Quickshell-era install
 
-The v4 shell and its runtime are separate packages; drop them and their state
-once v5 is confirmed working:
+Once the packaged shell works, remove the old shell and its runtime.
+Recursive removal can also remove useful tools such as ImageMagick.
 
 ```sh
-sudo pacman -Rns noctalia-shell noctalia-qs
-rm -rf ~/.config/noctalia/plugins ~/.config/noctalia/colors.json ~/.config/noctalia/colorschemes
+sudo pacman -R noctalia-shell noctalia-qs
+```
+
+If installed solely to build Noctalia, the build dependencies can go too.
+
+```sh
+sudo pacman -R meson just nlohmann-json stb
 ```
