@@ -650,20 +650,23 @@ fn write_session_unit_seam() {
     bsctl::agents::write_session(
         &env.state_dir(),
         "seam",
-        "waiting",
-        "A title",
-        7,
-        Some("0xseam"),
-        1,
-        Some(4321),
-        "claude",
+        bsctl::proto::session_record(
+            7,
+            Some("0xseam"),
+            "waiting",
+            "A title",
+            1,
+            Some(4321),
+            "claude",
+        ),
+        &json!({"hook_event_name":"Stop","last_assistant_message":"All done"}),
+        &json!({"prompt":"test"}),
     )
     .unwrap();
-    assert_eq!(
-        env.read_json("seam"),
-        json!({"ws": 7, "win": "0xseam", "status": "waiting", "kind": "claude",
-               "title": "A title", "pid": 1, "term_pid": 4321})
-    );
+    let rec = env.read_json("seam");
+    assert_eq!(rec["last_response"], "All done");
+    assert_eq!(rec["prompt"], "test");
+    assert!(rec["updated_at"].is_number());
     // and the scan picks it straight up (pid 1 alive)
     let out = bsctl::sessions::scan(
         bsctl_now(),
@@ -865,7 +868,10 @@ fn comms_history_stream_follows_arrival_and_delivery() {
     );
     assert_eq!(s.next("initial message history"), json!([]));
 
+    // The initial snapshot can arrive before the stream installs its watches.
+    // A real comms writer creates the store directory itself.
     let dir = env.run.join("battlestation-comms");
+    fs::create_dir_all(&dir).unwrap();
     let path = dir.join("comms.json");
     fs::write(
         &path,
@@ -1201,5 +1207,109 @@ fn tool_verb_heals_empty_marker_fields_from_meta() {
     assert_eq!(
         env.read_json("s9.h1"),
         json!({"type": "general-purpose", "description": "Late meta"})
+    );
+}
+
+#[test]
+fn session_context_follows_the_turn() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = TestEnv::new("context");
+    let hook = |verb: &str, mut data: Value| {
+        data["session_id"] = json!("s");
+        assert_eq!(env.hook(verb, &data.to_string()), 0);
+        env.agents_get(&[])[0].clone()
+    };
+    hook("thinking", json!({"prompt":"ü".repeat(600),"cwd":"/src"}));
+    let row = hook(
+        "tooling",
+        json!({"tool_name":"Bash","tool_input":{"command":"cargo test"}}),
+    );
+    assert_eq!(row["prompt"], "ü".repeat(512));
+    assert_eq!(row["activity"], "cargo test");
+    assert_eq!(row["cwd"], "/src");
+    let row = hook(
+        "tooling",
+        json!({"tool_name":"apply_patch","tool_input":{"command":"private diff"}}),
+    );
+    assert_eq!(row["activity"], "apply_patch");
+    let row = hook(
+        "waiting",
+        json!({"hook_event_name":"Stop","last_assistant_message":"Tests passed"}),
+    );
+    assert!(row["activity"].is_null());
+    assert_eq!(row["last_response"], "Tests passed");
+    let row = hook("thinking", json!({"prompt":"Another turn"}));
+    assert!(row["last_response"].is_null());
+    assert_eq!(row["prompt"], "Another turn");
+    assert_eq!(
+        fs::metadata(env.state_dir().join("s"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o077,
+        0
+    );
+}
+
+#[test]
+fn agent_wait_matches_current_status_and_handles_missing_and_timeout() {
+    let env = TestEnv::new("agent-wait");
+    env.write_state("s", r#"{"pid":1,"status":"thinking"}"#);
+    let wait = |status: &str| {
+        env.cmd()
+            .args([
+                "agents",
+                "wait",
+                "--session-id",
+                "s",
+                "--until",
+                status,
+                "--timeout",
+                "0",
+            ])
+            .output()
+            .unwrap()
+    };
+    let result = wait("thinking");
+    assert!(result.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap(),
+        env.agents_get(&[])[0]
+    );
+    assert_eq!(wait("waiting").status.code(), Some(124));
+    assert_eq!(wait("typo").status.code(), Some(2));
+    fs::remove_file(env.state_dir().join("s")).unwrap();
+    assert_eq!(wait("thinking").status.code(), Some(1));
+}
+
+#[test]
+fn agent_wait_ignores_context_changes_and_other_sessions() {
+    let env = TestEnv::new("agent-wait-change");
+    env.write_state("s", r#"{"pid":1,"status":"thinking"}"#);
+    let mut child = env
+        .cmd()
+        .args(["agents", "wait", "--session-id", "s", "--timeout", "5"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    env.write_state("other", r#"{"pid":1,"status":"waiting"}"#);
+    let update = |status| {
+        bsctl::sys::atomic_write_json(
+            &env.state_dir(),
+            "s",
+            &json!({"pid":1,"status":status,"prompt":"changed"}),
+        )
+        .unwrap()
+    };
+    update("thinking");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(child.try_wait().unwrap().is_none());
+    update("tooling");
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["status"],
+        "tooling"
     );
 }

@@ -233,7 +233,7 @@ pub fn marker_record(atype: &str, desc: &str) -> Value {
     json!({"type": atype, "description": desc})
 }
 
-/// Session file content:
+/// Base session record, enriched with hook context by agents::write_session.
 /// `{"ws": <int>, "win": <addr>|null, "status": ..., "kind": ..., "title":
 /// ..., "pid": <int>, "term_pid": <int>|null}`. `kind` is the harness
 /// discriminator (`bsctl agents set --kind`, mandatory). `pid` is the

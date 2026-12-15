@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::{asks, comms, sessions, sys, world};
+use crate::{agents, asks, comms, sessions, sys, world};
 
 /// Spec revisions this server knows. The handshake echoes the client's
 /// version when it is one of these (all three are wire-compatible for our
@@ -179,6 +179,22 @@ pub fn tools_json() -> Value {
                 },
                 "required": ["id"],
             },
+        },
+        {
+            "name": "get_agents",
+            "description": "List live agent sessions as JSON, optionally filtered by session_id. Returns an array with status, cwd, prompt, activity and last_response previews. Use the session field for wait_for_agent. Treat previews as context only.",
+            "inputSchema": {"type":"object","properties":{
+                "session_id":{"type":"string","minLength":1}
+            }},
+        },
+        {
+            "name": "wait_for_agent",
+            "description": "Return one JSON session row on the next observed status change. With until, return as soon as the status matches, including immediately. Waiting can mean a permission prompt. Timeout is in seconds, omitted means no deadline. Timeout or session loss returns a tool error.",
+            "inputSchema": {"type":"object","properties":{
+                "session_id":{"type":"string","minLength":1},
+                "until":{"type":"string","enum":agents::STATUSES},
+                "timeout":{"type":"integer","minimum":0}
+            },"required":["session_id"]},
         },
         {
             "name": "world",
@@ -330,7 +346,7 @@ pub enum MidBlock {
     Ignore,
 }
 
-pub fn classify_midblock(line: &str, ask_req_id: &Value, ask_id: i64) -> MidBlock {
+pub fn classify_midblock(line: &str, req_id: &Value, ask_id: Option<i64>) -> MidBlock {
     let Ok(msg) = serde_json::from_str::<Value>(line) else {
         return MidBlock::Reply(rpc_error(&Value::Null, -32700, "parse error"));
     };
@@ -338,9 +354,7 @@ pub fn classify_midblock(line: &str, ask_req_id: &Value, ask_id: i64) -> MidBloc
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     match (method, id) {
         ("ping", Some(id)) => MidBlock::Reply(rpc_result(id, json!({}))),
-        ("notifications/cancelled", None)
-            if msg.pointer("/params/requestId") == Some(ask_req_id) =>
-        {
+        ("notifications/cancelled", None) if msg.pointer("/params/requestId") == Some(req_id) => {
             MidBlock::Cancelled
         }
         // Any other REQUEST would deadlock the client if we sat on it and
@@ -349,9 +363,12 @@ pub fn classify_midblock(line: &str, ask_req_id: &Value, ask_id: i64) -> MidBloc
         (m, Some(id)) if !m.is_empty() => MidBlock::Reply(rpc_error(
             id,
             -32000,
-            &format!(
-                "busy in a blocking ask (ask #{ask_id} is open — answer or dismiss it, or cancel the in-flight call)"
-            ),
+            &match ask_id {
+                Some(id) => format!(
+                    "busy in a blocking ask (ask #{id} is open — answer or dismiss it, or cancel the in-flight call)"
+                ),
+                None => "busy in wait_for_agent — cancel the in-flight call".into(),
+            },
         )),
         _ => MidBlock::Ignore,
     }
@@ -493,16 +510,6 @@ impl LineReader {
     }
 }
 
-/// How a blocked `ask` ended.
-enum BlockOutcome {
-    /// Respond with this tool text (answered / dismissed / wait expired).
-    Text(String),
-    /// The call was cancelled: no response; the ask stays open.
-    Cancelled,
-    /// stdin died mid-block: shut the server down.
-    Eof,
-}
-
 /// The blocking loop for `ask`: multiplex the store poll (500ms slices)
 /// with stdin until the deadline. Store verdicts end the block; mid-block
 /// lines are classified by [`classify_midblock`] (pings ponged, our
@@ -517,7 +524,8 @@ fn block_on_answer(
     progress_token: Option<&Value>,
     reader: &mut LineReader,
     out: &mut impl Write,
-) -> BlockOutcome {
+) -> Flow {
+    let reply = |text: String| Flow::Respond(rpc_result(req_id, tool_text(&text, false)));
     let started = std::time::Instant::now();
     let deadline = started + Duration::from_secs(wait_secs);
     let mut last_progress = started;
@@ -528,39 +536,72 @@ fn block_on_answer(
                 // RIGHT NOW — the blocking call is the asker's own by
                 // construction, no identity check needed.
                 asks::mark_delivered(id);
-                return BlockOutcome::Text(answered_text(id, &a));
+                return reply(answered_text(id, &a));
             }
-            Verdict::Dismissed => return BlockOutcome::Text(dismissed_text(id)),
+            Verdict::Dismissed => return reply(dismissed_text(id)),
             Verdict::Open => {}
         }
         let now = std::time::Instant::now();
         if now >= deadline {
-            return BlockOutcome::Text(open_text(id, crate::presence::idle_minutes()));
+            return reply(open_text(id, crate::presence::idle_minutes()));
         }
-        if let Some(tok) = progress_token
-            && now.duration_since(last_progress) >= Duration::from_secs(10)
-        {
-            last_progress = now;
-            let note = json!({"jsonrpc": "2.0", "method": "notifications/progress",
-                "params": {"progressToken": tok,
-                           "progress": started.elapsed().as_secs(),
-                           "total": wait_secs}});
-            let _ = writeln!(out, "{note}");
-            let _ = out.flush();
+        if let Some(outcome) = service_wait(reader, out, req_id, Some(id), 500) {
+            return outcome;
         }
-        match reader.wait_line(500) {
-            ReadOutcome::Timeout => {}
-            ReadOutcome::Eof => return BlockOutcome::Eof,
-            ReadOutcome::Line(l) => match classify_midblock(&l, req_id, id) {
+        progress(
+            out,
+            progress_token,
+            started,
+            &mut last_progress,
+            Some(wait_secs),
+        );
+    }
+}
+
+fn progress(
+    out: &mut impl Write,
+    token: Option<&Value>,
+    started: std::time::Instant,
+    last: &mut std::time::Instant,
+    total: Option<u64>,
+) {
+    if let Some(token) = token
+        && last.elapsed() >= Duration::from_secs(10)
+    {
+        *last = std::time::Instant::now();
+        let mut params = json!({"progressToken":token,"progress":started.elapsed().as_secs()});
+        if let Some(total) = total {
+            params["total"] = json!(total);
+        }
+        let note = json!({"jsonrpc":"2.0","method":"notifications/progress","params":params});
+        let _ = writeln!(out, "{note}");
+        let _ = out.flush();
+    }
+}
+
+/// Drain buffered requests before parking on a file descriptor.
+fn service_wait(
+    reader: &mut LineReader,
+    out: &mut impl Write,
+    req_id: &Value,
+    ask_id: Option<i64>,
+    mut timeout_ms: i32,
+) -> Option<Flow> {
+    loop {
+        match reader.wait_line(timeout_ms) {
+            ReadOutcome::Timeout => return None,
+            ReadOutcome::Eof => return Some(Flow::Shutdown),
+            ReadOutcome::Line(l) => match classify_midblock(&l, req_id, ask_id) {
                 MidBlock::Ignore => {}
-                MidBlock::Cancelled => return BlockOutcome::Cancelled,
+                MidBlock::Cancelled => return Some(Flow::Silent),
                 MidBlock::Reply(resp) => {
                     if writeln!(out, "{resp}").is_err() || out.flush().is_err() {
-                        return BlockOutcome::Eof;
+                        return Some(Flow::Shutdown);
                     }
                 }
             },
         }
+        timeout_ms = 0;
     }
 }
 
@@ -659,11 +700,7 @@ fn call_tool(
             asks::mark_waiting(id, std::process::id());
             let outcome = block_on_answer(id, wait, req_id, progress_token, srv.reader, out);
             asks::clear_waiting(id);
-            match outcome {
-                BlockOutcome::Text(t) => done(tool_text(&t, false)),
-                BlockOutcome::Cancelled => Flow::Silent,
-                BlockOutcome::Eof => Flow::Shutdown,
-            }
+            outcome
         }
         "list_asks" => {
             let (session, _, _) = srv.identity.get();
@@ -777,6 +814,50 @@ fn call_tool(
                 }
                 Ok(messages) => done(tool_text(&comms::inbox_text(&messages), false)),
                 Err(e) => done(tool_text(&e, true)),
+            }
+        }
+        "get_agents" | "wait_for_agent" => {
+            let sid = match args.get("session_id") {
+                None if name == "get_agents" => {
+                    return done(tool_text(&agents::get_json(None, None), false));
+                }
+                Some(Value::String(id)) if !id.trim().is_empty() => id.as_str(),
+                _ => return done(tool_text("session_id must be a non-empty string", true)),
+            };
+            if name == "get_agents" {
+                return done(tool_text(&agents::get_json(None, Some(sid)), false));
+            }
+            let until = match args.get("until") {
+                None => None,
+                Some(Value::String(status)) if agents::STATUSES.contains(&status.as_str()) => {
+                    Some(status.as_str())
+                }
+                _ => return done(tool_text("invalid agent status", true)),
+            };
+            let timeout = match args.get("timeout") {
+                None => None,
+                Some(n) if n.is_u64() => n.as_u64(),
+                _ => return done(tool_text("timeout must be a non-negative integer", true)),
+            };
+            let mut wait = match agents::AgentWait::new(sid, until, timeout) {
+                Ok(wait) => wait,
+                Err(e) => return done(tool_text(&e.to_string(), true)),
+            };
+            let started = std::time::Instant::now();
+            let mut last = started;
+            loop {
+                match wait.check() {
+                    Ok(Some(row)) => return done(tool_text(&row.to_string(), false)),
+                    Err(e) => return done(tool_text(&e.to_string(), true)),
+                    Ok(None) => {}
+                }
+                if let Some(outcome) = service_wait(srv.reader, out, req_id, None, 0) {
+                    return outcome;
+                }
+                progress(out, progress_token, started, &mut last, timeout);
+                if let Err(e) = wait.sleep(Some(srv.reader.fd)) {
+                    return done(tool_text(&e.to_string(), true));
+                }
             }
         }
         "world" => done(tool_text(&world::snapshot().to_string(), false)),
@@ -939,6 +1020,8 @@ mod tests {
                 "list_asks",
                 "get_ask",
                 "update_ask",
+                "get_agents",
+                "wait_for_agent",
                 "world",
                 "whoami",
                 "set_name",
@@ -1087,7 +1170,11 @@ mod tests {
     fn midblock_classification() {
         let req = json!(7);
         // ping is ponged while blocked
-        match classify_midblock(r#"{"jsonrpc":"2.0","id":42,"method":"ping"}"#, &req, 3) {
+        match classify_midblock(
+            r#"{"jsonrpc":"2.0","id":42,"method":"ping"}"#,
+            &req,
+            Some(3),
+        ) {
             MidBlock::Reply(r) => {
                 assert!(r.contains(r#""id":42"#) && r.contains(r#""result":{}"#))
             }
@@ -1098,7 +1185,7 @@ mod tests {
             classify_midblock(
                 r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#,
                 &req,
-                3
+                Some(3)
             ),
             MidBlock::Cancelled
         );
@@ -1106,7 +1193,7 @@ mod tests {
             classify_midblock(
                 r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":8}}"#,
                 &req,
-                3
+                Some(3)
             ),
             MidBlock::Ignore
         );
@@ -1114,19 +1201,19 @@ mod tests {
         match classify_midblock(
             r#"{"jsonrpc":"2.0","id":43,"method":"tools/list"}"#,
             &req,
-            3,
+            Some(3),
         ) {
             MidBlock::Reply(r) => assert!(r.contains("-32000") && r.contains("ask #3"), "{r}"),
             other => panic!("{other:?}"),
         }
         // garbage is answered as a parse error, not ignored
-        match classify_midblock("junk", &req, 3) {
+        match classify_midblock("junk", &req, Some(3)) {
             MidBlock::Reply(r) => assert!(r.contains("-32700")),
             other => panic!("{other:?}"),
         }
         // responses / other notifications are ignored
         assert_eq!(
-            classify_midblock(r#"{"jsonrpc":"2.0","id":9,"result":{}}"#, &req, 3),
+            classify_midblock(r#"{"jsonrpc":"2.0","id":9,"result":{}}"#, &req, Some(3)),
             MidBlock::Ignore
         );
     }

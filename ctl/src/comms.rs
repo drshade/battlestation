@@ -259,12 +259,12 @@ pub fn public_snapshot_from(recs: &[Value], workspaces: Option<&Value>) -> Value
     let agents: Vec<Value> = recs
         .iter()
         .map(|r| {
-            let sid = proto::field(&r, "sid");
+            let sid = proto::field(r, "sid");
             let endpoint = json!({
                 "workspace": workspace_label_from(r.get("ws").and_then(proto::py_int), workspaces),
                 "name": names.get(&sid).cloned(),
-                "kind": proto::field(&r, "kind"),
-                "status": proto::field(&r, "status"),
+                "kind": proto::field(r, "kind"),
+                "status": proto::field(r, "status"),
                 "unread": unread.get(&sid).copied().unwrap_or(0),
             });
             endpoints.insert(sid, endpoint.clone());
@@ -653,7 +653,10 @@ pub fn inbox(args: &[String]) -> i32 {
     }
     println!(
         "{}",
-        inbox_envelope(&proto::field(&payload, "hook_event_name"), &inbox_text(&messages))
+        inbox_envelope(
+            &proto::field(&payload, "hook_event_name"),
+            &inbox_text(&messages)
+        )
     );
     0
 }

@@ -13,6 +13,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -220,8 +221,14 @@ fn session_verb(dir: &Path, verb: &str, input: &[u8], kind: &str, over: Option<&
     // ai-title (empty for harnesses without one, e.g. Codex) -> derived from
     // the payload's prompt+cwd (Codex UserPromptSubmit) -> sticky: whatever
     // title the session file already carries -> "".
+    let old = fs::read(dir.join(&sid))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .unwrap_or_default();
     let mut transcript_title = String::new();
-    if !tpath.is_empty()
+    // Codex has no ai-title records. Avoid rereading its rollout on every tool call.
+    if kind != "codex"
+        && !tpath.is_empty()
         && Path::new(&tpath).is_file()
         && let Ok(bytes) = fs::read(&tpath)
     {
@@ -229,51 +236,76 @@ fn session_verb(dir: &Path, verb: &str, input: &[u8], kind: &str, over: Option<&
     }
     let prompt_title =
         proto::title_from_prompt(&proto::field(&d, "cwd"), &proto::field(&d, "prompt"));
-    let title = proto::derive_title(&transcript_title, &prompt_title, &existing_title(dir, &sid));
-    let _ = write_session(
-        dir,
-        &sid,
-        verb,
-        &title,
-        ws,
-        win.as_deref(),
-        pid,
-        term_pid,
-        kind,
+    let title = proto::derive_title(
+        &transcript_title,
+        &prompt_title,
+        &proto::field(&old, "title"),
     );
+    let rec = proto::session_record(ws, win.as_deref(), verb, &title, pid, term_pid, kind);
+    let _ = write_session(dir, &sid, rec, &d, &old);
 }
 
-/// The sticky-title source: the session file's current title, "" when the
-/// file is missing/unparseable (first event of a session).
-fn existing_title(dir: &Path, sid: &str) -> String {
-    fs::read(dir.join(sid))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .map(|v| proto::field(&v, "title"))
-        .unwrap_or_default()
+fn preview(text: &str, limit: usize) -> Value {
+    let line: String = text.trim().chars().take(limit).collect();
+    if line.is_empty() {
+        Value::Null
+    } else {
+        Value::String(proto::collapse_ws(&line))
+    }
 }
 
-/// The testable end of the session write path: everything hyprctl/proc
-/// derived arrives as plain values (`ws`/`win`/`term_pid` from
-/// client_for_pids, `pid` from resolve_harness), so tests can exercise the
-/// write without a compositor.
-#[allow(clippy::too_many_arguments)]
+/// Only show known tool arguments. In particular, apply_patch.command is a
+/// whole diff and arbitrary MCP inputs can include credentials.
+fn activity(hook: &Value) -> Value {
+    let tool = hook["tool_name"].as_str().unwrap_or_default();
+    let input = &hook["tool_input"];
+    match tool {
+        "Bash" => preview(input["command"].as_str().unwrap_or(tool), 160),
+        "Read" | "Edit" | "Write" => preview(
+            &format!("{tool} {}", input["file_path"].as_str().unwrap_or_default()),
+            160,
+        ),
+        _ => preview(tool, 160),
+    }
+}
+
+/// Merge sparse hook payloads into a single live snapshot. A new prompt
+/// invalidates the previous answer even when the new turn has no text.
 pub fn write_session(
     dir: &Path,
     sid: &str,
-    status: &str,
-    title: &str,
-    ws: i64,
-    win: Option<&str>,
-    pid: i64,
-    term_pid: Option<i64>,
-    kind: &str,
+    mut rec: Value,
+    hook: &Value,
+    old: &Value,
 ) -> io::Result<()> {
-    sys::atomic_write_json(
-        dir,
-        sid,
-        &proto::session_record(ws, win, status, title, pid, term_pid, kind),
-    )
+    rec["cwd"] = hook["cwd"]
+        .as_str()
+        .map_or_else(|| old["cwd"].clone(), Value::from);
+    let submitted = hook["hook_event_name"] == "UserPromptSubmit" || hook["prompt"].is_string();
+    rec["prompt"] = if submitted {
+        preview(hook["prompt"].as_str().unwrap_or_default(), 512)
+    } else {
+        old["prompt"].clone()
+    };
+    rec["last_response"] = if submitted
+        || hook["hook_event_name"] == "Stop"
+        || hook["last_assistant_message"].is_string()
+    {
+        preview(
+            hook["last_assistant_message"].as_str().unwrap_or_default(),
+            512,
+        )
+    } else {
+        old["last_response"].clone()
+    };
+    rec["activity"] =
+        if rec["status"] == "tooling" || hook["hook_event_name"] == "PermissionRequest" {
+            activity(hook)
+        } else {
+            Value::Null
+        };
+    rec["updated_at"] = json!(sys::now_f64());
+    sys::atomic_write_json(dir, sid, &rec)
 }
 
 /// `rm -f <dir>/<sid> <dir>/<sid>.*` — the session file and all its markers.
@@ -346,22 +378,99 @@ pub fn agent_rows(recs: Vec<Value>, kind: Option<&str>, session: Option<&str>) -
     recs.into_iter()
         .filter(|r| kind.is_none_or(|k| proto::field(r, "kind") == k))
         .filter(|r| session.is_none_or(|s| proto::field(r, "sid") == s))
-        .map(|r| {
-            json!({
-                "session": r.get("sid").cloned().unwrap_or(Value::Null),
-                "kind": r.get("kind").cloned().unwrap_or(Value::Null),
-                "status": r.get("status").cloned().unwrap_or(Value::Null),
-                "ws": r.get("ws").cloned().unwrap_or(Value::Null),
-                "win": r.get("win").cloned().unwrap_or(Value::Null),
-                // pid = the harness process; term_pid = the terminal owning
-                // its window (kitty). Both null when unresolved.
-                "pid": r.get("pid").cloned().unwrap_or(Value::Null),
-                "term_pid": r.get("term_pid").cloned().unwrap_or(Value::Null),
-                "title": r.get("title").cloned().unwrap_or(Value::Null),
-                "subagents": r.get("agents").cloned().unwrap_or_else(|| json!([])),
-            })
+        .map(|mut row| {
+            let fields = row.as_object_mut().expect("session scan returns objects");
+            let sid = fields.remove("sid").unwrap_or_default();
+            let agents = fields.remove("agents").unwrap_or_else(|| json!([]));
+            row["session"] = sid;
+            row["subagents"] = agents;
+            row
         })
         .collect()
+}
+
+pub const STATUSES: [&str; 3] = ["waiting", "thinking", "tooling"];
+
+/// Both transports watch before reading. MCP can also wake on stdin.
+pub(crate) struct AgentWait<'a> {
+    sid: &'a str,
+    until: Option<&'a str>,
+    initial: Option<String>,
+    watch: crate::stream::Inotify,
+    start: Instant,
+    timeout: Option<Duration>,
+}
+
+impl<'a> AgentWait<'a> {
+    pub(crate) fn new(
+        sid: &'a str,
+        until: Option<&'a str>,
+        timeout: Option<u64>,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            sid,
+            until,
+            initial: None,
+            watch: crate::stream::Inotify::new(&[&sys::state_dir()])?,
+            start: Instant::now(),
+            timeout: timeout.map(Duration::from_secs),
+        })
+    }
+
+    /// Check before sleeping so an already matching status wins even at timeout zero.
+    pub(crate) fn check(&mut self) -> io::Result<Option<Value>> {
+        let recs = sessions::scan(sys::now_f64(), &sys::state_dir(), &sessions::projects_dir());
+        let Some(row) = agent_rows(recs, None, Some(self.sid)).pop() else {
+            return Err(io::Error::other(format!("no live session {}", self.sid)));
+        };
+        let status = row["status"].as_str().unwrap_or_default();
+        let first = self.initial.get_or_insert_with(|| status.to_owned());
+        if self
+            .until
+            .map_or(status != first, |target| status == target)
+        {
+            return Ok(Some(row));
+        }
+        if self.timeout.is_some_and(|t| self.start.elapsed() >= t) {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("timed out waiting for {}", self.sid),
+            ));
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn sleep(&self, input: Option<std::os::fd::RawFd>) -> io::Result<()> {
+        self.watch.wait(
+            self.timeout.map(|t| t.saturating_sub(self.start.elapsed())),
+            input,
+        )
+    }
+}
+
+pub fn wait(sid: &str, until: Option<&str>, timeout: Option<u64>) -> i32 {
+    let result = AgentWait::new(sid, until, timeout).and_then(|mut wait| {
+        loop {
+            if let Some(row) = wait.check()? {
+                return Ok(row);
+            }
+            wait.sleep(None)?;
+        }
+    });
+    match result {
+        Ok(row) => {
+            println!("{row}");
+            0
+        }
+        Err(e) => {
+            eprintln!("agents wait: {e}");
+            if e.kind() == io::ErrorKind::TimedOut {
+                124
+            } else {
+                1
+            }
+        }
+    }
 }
 
 /// One `agents get` result as its JSON line — the streaming form re-runs
@@ -494,7 +603,15 @@ struct KittyTarget {
 /// no window.
 fn kitty_send_text(target: &KittyTarget, bytes: &[u8]) -> i32 {
     let mut child = match Command::new("kitty")
-        .args(["@", "--to", &target.to, "send-text", "--match", &target.window, "--stdin"])
+        .args([
+            "@",
+            "--to",
+            &target.to,
+            "send-text",
+            "--match",
+            &target.window,
+            "--stdin",
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

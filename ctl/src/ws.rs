@@ -645,7 +645,7 @@ fn focused_index(verb: &str, ds: &[Display]) -> Result<usize, i32> {
 /// that display (its active workspace).
 pub fn focus(target: &Target) -> i32 {
     match target {
-        Target::Ws(sel) => match resolve_ws_sel(sel).and_then(|id| token_of(id)) {
+        Target::Ws(sel) => match resolve_ws_sel(sel).and_then(token_of) {
             Ok(tok) => ipc::dispatch(&focus_cmd(&tok)),
             Err(c) => c,
         },

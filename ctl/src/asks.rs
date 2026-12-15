@@ -1094,20 +1094,17 @@ const RETRIGGER_REASON: &str = "You ended your turn with a question, but the hum
 /// Both gate on the Deck switch (control moved to `asks deck`). Hook surface:
 /// always exits 0.
 pub fn retrigger(args: &[String]) -> i32 {
-    match args.first().map(String::as_str) {
-        Some("mark") => {
-            if !deck_enabled() {
-                return 0;
-            }
-            let session = read_session_from_stdin();
-            if session.is_empty() || session.contains('/') {
-                return 0;
-            }
-            let _ = fs::create_dir_all(asks_dir());
-            let _ = fs::write(turn_file(&session), format!("{}", sys::now_f64()));
+    if let Some("mark") = args.first().map(String::as_str) {
+        if !deck_enabled() {
             return 0;
         }
-        _ => {}
+        let session = read_session_from_stdin();
+        if session.is_empty() || session.contains('/') {
+            return 0;
+        }
+        let _ = fs::create_dir_all(asks_dir());
+        let _ = fs::write(turn_file(&session), format!("{}", sys::now_f64()));
+        return 0;
     }
 
     // Bare: the Stop-hook backstop.

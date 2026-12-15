@@ -500,12 +500,21 @@ impl EventSock {
 /// Thin RAII wrapper over ONE inotify fd watching every given directory
 /// (one watch descriptor per dir; [`parse_events`] reads only mask + name,
 /// so the shared [`name_triggers`] filter serves all of them).
-struct Inotify {
+pub(crate) struct Inotify {
     fd: RawFd,
 }
 
 impl Inotify {
-    fn new(dirs: &[&Path]) -> io::Result<Self> {
+    /// Wake on a file event or the slow tick (a dead pid emits no file event).
+    pub(crate) fn wait(&self, remaining: Option<Duration>, input: Option<RawFd>) -> io::Result<()> {
+        let delay = remaining.unwrap_or(TICK).min(TICK);
+        if let Some((true, _)) = wait2(self.fd, input, delay.as_millis().max(1) as i32)? {
+            self.drain()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn new(dirs: &[&Path]) -> io::Result<Self> {
         let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
         if fd < 0 {
             return Err(io::Error::last_os_error());

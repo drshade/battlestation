@@ -39,6 +39,13 @@
 //!   `{"ws": <int>, "win": "<addr>"|null, "status":
 //!     "waiting"|"thinking"|"tooling", "kind": "<harness>",
 //!     "title": "<aiTitle>", "pid": <int>, "term_pid": <int>|null}`.
+//!   Each record also includes `cwd`, `prompt`, `activity`, `last_response`
+//!   and `updated_at` (Unix seconds of the latest session write). Missing
+//!   fields read as null. Prompt and response previews are capped at 512
+//!   characters each. A new prompt clears the response. Activity shows
+//!   the current tool, including a Bash command or file path when available,
+//!   capped at 160 characters. These local previews may contain sensitive
+//!   text. They live alongside the session and are shared by JSON readers.
 //!   `ws` is the Hyprland workspace id owning the session's terminal window
 //!   (found by walking /proc ancestors against `hyprctl clients -j`), `win`
 //!   is that same clients row's window address (null when the row carried
@@ -79,7 +86,7 @@
 //!   dot — so splitting a marker name on the FIRST dot is unambiguous.
 //!
 //! Writers are atomic (temp file + rename in the same dir); temp names are
-//! `.<name>.tmp`, and the leading dot is what makes the scan's dotfile skip
+//! `.<name>.<pid>.tmp`, and the leading dot is what makes the scan's dotfile skip
 //! (and `clear`'s `<sid>.*` sweep) ignore them. `debug.log` (appended when
 //! `CLAUDE_WS_DEBUG` is set: argv + raw stdin per call) is diagnostics, not
 //! protocol — the scan skips it by name.
@@ -117,12 +124,19 @@
 //! `agents get [--kind K] [--session-id S] [--format text|json]` is the
 //! readable query over the same state, sweeping like every scan (dead
 //! pids, orphan and stale markers). Its published schema — `[{session,
-//! kind, status, ws, win, pid, term_pid, title, subagents: [{id, type,
+//! kind, status, ws, win, pid, term_pid, title, cwd, prompt, activity,
+//! last_response, updated_at, subagents: [{id, type,
 //! description, started}]}]` — deliberately respells the on-disk
 //! `sid`/`agents` keys; `pid` (harness) and `term_pid` (terminal owning
 //! the window) are JSON-only, omitted from the human text table as machine
 //! data. The `status` world feed emits the identical rows (shared code, so the
 //! two surfaces can never drift).
+//!
+//! `agents wait --session-id S [--until waiting|thinking|tooling] [--timeout SECONDS]`
+//! prints one JSON row at the next observed status change. With `--until`
+//! the current state counts. Exit 124 means timeout, 1 means the session
+//! is missing or the watch failed. Rapid changes can coalesce. A waiting
+//! session may need input or permission before its work can continue.
 //!
 //! `agents send --session-id S [--submit] [--force]` types text (read from
 //! stdin) into a session's terminal — the human write-path behind the Deck,
@@ -386,6 +400,10 @@
 //! descriptions tell agents to get_ask before ever RE-RAISING an ask
 //! with the human), `update_ask` (urgency/estimate only, own
 //! asks only — the two-namespaces rule enforced at the tool boundary),
+//! `get_agents` (the same JSON array as `agents get`, optionally filtered
+//! by `session_id`), `wait_for_agent` (one matching session row using the
+//! CLI wait semantics, required `session_id`, optional `until` and `timeout`
+//! in seconds, no deadline by default, tool error on timeout or session loss),
 //! `world` (the status object; no general desktop mutation), `whoami` (the
 //! server's resolved identity, above), and the four communication tools in the
 //! Switchboard section. The tool DESCRIPTIONS
@@ -407,6 +425,8 @@
 //! sent a progressToken — on resettable client timeouts they are what
 //! keeps a long wait alive. Waits beyond a client's own tool-timeout
 //! ceiling die client-side; the ask survives that too.
+//! `wait_for_agent` uses the same cancellation, ping and progress handling
+//! with stdin multiplexed alongside the agent directory watch.
 //!
 //! WIRING (per harness, verified live 2026-07-04): Claude Code reads user-
 //! scope servers from `~/.claude.json` only (settings.json `mcpServers` is

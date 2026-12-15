@@ -233,7 +233,10 @@ fn named_workspaces_dispatch_by_name_and_sort_last() {
     // last battlespace = the named workspace
     assert_eq!(env.ws(&["focus", "--bs-id", "3"]).status.code(), Some(0));
     // raw ws-id resolves to the same name form
-    assert_eq!(env.ws(&["focus", "--ws-id", "-1337"]).status.code(), Some(0));
+    assert_eq!(
+        env.ws(&["focus", "--ws-id", "-1337"]).status.code(),
+        Some(0)
+    );
     // send window follows the same grammar
     assert_eq!(
         env.ws(&["send", "window", "--bs-id", "3", "--focus"])

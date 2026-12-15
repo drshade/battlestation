@@ -212,6 +212,8 @@ fn handshake_tools_and_the_norm() {
             "list_asks",
             "get_ask",
             "update_ask",
+            "get_agents",
+            "wait_for_agent",
             "world",
             "whoami",
             "set_name",
@@ -1013,4 +1015,79 @@ fn list_asks_and_world_return_parseable_json() {
     let (text, is_err) = c.call("frobnicate", json!({}));
     assert!(is_err);
     assert!(text.contains("unknown tool"));
+}
+
+#[test]
+fn agent_queries_filter_and_wait_on_the_same_rows() {
+    let env = TestEnv::new("agent-query");
+    let dir = env.run.join("battlestation-ws");
+    fs::create_dir_all(&dir).unwrap();
+    for sid in ["a", "b"] {
+        fs::write(
+            dir.join(sid),
+            r#"{"pid":1,"status":"thinking","prompt":"test"}"#,
+        )
+        .unwrap();
+    }
+    let mut c = env.server(0);
+    let (all, error) = c.call("get_agents", json!({}));
+    assert!(!error);
+    assert_eq!(
+        serde_json::from_str::<Value>(&all)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let (one, error) = c.call("get_agents", json!({"session_id":"b"}));
+    assert!(!error);
+    let rows: Value = serde_json::from_str(&one).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["session"], "b");
+    assert_eq!(rows[0]["prompt"], "test");
+    let (matched, error) = c.call(
+        "wait_for_agent",
+        json!({"session_id":"b","until":"thinking","timeout":0}),
+    );
+    assert!(!error);
+    assert_eq!(serde_json::from_str::<Value>(&matched).unwrap(), rows[0]);
+    assert!(c.call("get_agents", json!({"session_id":123})).1);
+    for args in [
+        json!({}),
+        json!({"session_id":"missing"}),
+        json!({"session_id":"b","timeout":0}),
+        json!({"session_id":"b","until":"bad","timeout":0}),
+        json!({"session_id":"missing","timeout":-1}),
+    ] {
+        assert!(c.call("wait_for_agent", args).1);
+    }
+}
+
+#[test]
+fn agent_wait_wakes_on_status_change_and_handles_cancellation() {
+    let env = TestEnv::new("agent-block");
+    let dir = env.run.join("battlestation-ws");
+    fs::create_dir_all(&dir).unwrap();
+    let update = |status| {
+        bsctl::sys::atomic_write_json(&dir, "a", &json!({"pid":1,"status":status})).unwrap()
+    };
+    update("tooling");
+    let mut c = env.server(0);
+    let params = json!({"name":"wait_for_agent","arguments":{"session_id":"a","timeout":5}});
+    let id = c.send_request("tools/call", params.clone());
+    // Pong proves the server has seen the initial status.
+    assert_eq!(c.request("ping", json!({})), json!({}));
+    update("waiting");
+    let reply = c.read_line();
+    assert_eq!(reply["id"], id);
+    let row: Value =
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(row["status"], "waiting");
+    let id = c.send_request("tools/call", params);
+    c.notify("notifications/cancelled", json!({"requestId":id}));
+    let next = c.send_request("tools/call", json!({"name":"get_agents","arguments":{}}));
+    let reply = c.read_line();
+    assert_eq!(reply["id"], next);
+    assert!(reply.get("error").is_none());
 }

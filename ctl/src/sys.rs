@@ -4,7 +4,8 @@
 
 use std::env;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -35,12 +36,22 @@ pub fn state_dir() -> PathBuf {
 }
 
 /// Temp-file + rename in the same dir keeps every write atomic for the
-/// poller. Temp names are `.<name>.tmp` — the leading dot is what makes the
+/// poller. Parallel hooks use `.<name>.<pid>.tmp` — the leading dot is what makes the
 /// pollers' dotfile skip (and `clear`'s `<sid>.*` sweep) ignore them.
 pub fn atomic_write_json(dir: &Path, name: &str, rec: &Value) -> io::Result<()> {
-    let tmp = dir.join(format!(".{name}.tmp"));
-    fs::write(&tmp, rec.to_string())?;
-    fs::rename(&tmp, dir.join(name))
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let mut f = fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let result = f
+        .write_all(rec.to_string().as_bytes())
+        .and_then(|_| fs::rename(&tmp, dir.join(name)));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
 }
 
 /// `os.utime(p)` — bump atime+mtime to now (the marker-refresh fast path).
@@ -285,16 +296,26 @@ mod tests {
 
     #[test]
     fn daemon_cmdline_is_the_app_server() {
-        assert!(is_daemon_cmdline("/home/x/.codex/packages/app-server-daemon/releases/0.1/bin/codex app-server --listen"));
+        assert!(is_daemon_cmdline(
+            "/home/x/.codex/packages/app-server-daemon/releases/0.1/bin/codex app-server --listen"
+        ));
         assert!(!is_daemon_cmdline("/home/x/.local/bin/codex resume"));
         assert!(!is_daemon_cmdline("/home/x/.local/bin/codex"));
     }
 
     #[test]
     fn tui_pick_needs_exactly_one_match() {
-        let c = vec![(10, "/a".to_string()), (11, "/b".to_string()), (12, "/b".to_string())];
+        let c = vec![
+            (10, "/a".to_string()),
+            (11, "/b".to_string()),
+            (12, "/b".to_string()),
+        ];
         assert_eq!(pick_tui(&c, "/a"), Some(10));
-        assert_eq!(pick_tui(&c, "/b"), None, "two TUIs in one directory is ambiguous");
+        assert_eq!(
+            pick_tui(&c, "/b"),
+            None,
+            "two TUIs in one directory is ambiguous"
+        );
         assert_eq!(pick_tui(&c, "/c"), None);
         assert_eq!(pick_tui(&c, ""), None);
     }

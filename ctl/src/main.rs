@@ -855,6 +855,16 @@ enum AgentsCmd {
         #[arg(long)]
         stream: bool,
     },
+    /// Print one JSON row on a status change, or immediately if --until matches
+    Wait {
+        #[arg(long)]
+        session_id: String,
+        #[arg(long, value_parser = bsctl::agents::STATUSES)]
+        until: Option<String>,
+        /// Maximum seconds to wait (exit 124 on timeout)
+        #[arg(long)]
+        timeout: Option<u64>,
+    },
     /// Plan usage per harness kind (cached; one provider today: claude)
     Usage {
         /// Only this harness kind
@@ -1020,6 +1030,11 @@ fn main() {
                     )
                 }
             }
+            AgentsCmd::Wait {
+                session_id,
+                until,
+                timeout,
+            } => bsctl::agents::wait(&session_id, until.as_deref(), timeout),
             AgentsCmd::Usage { kind, format } => {
                 bsctl::usage::get(kind.as_deref(), format == Format::Json)
             }

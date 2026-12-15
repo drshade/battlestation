@@ -1,7 +1,7 @@
 //! The session scan — one flat pass over the battlestation-ws state dir,
 //! yielding one record per live session:
 //!
-//! `{sid, ws, win, status, kind, title, agents: [{id, type, description, started}]}`
+//! See the agent session contract in lib.rs for the context fields.
 //!
 //! (The record keys are the historical on-disk spellings; the `agents get` /
 //! `status` surfaces remap them to the published `session`/`subagents`
@@ -131,6 +131,11 @@ pub fn scan(now: f64, dir: &Path, proj: &Path) -> Vec<Value> {
             "term_pid": rec.get("term_pid").cloned().unwrap_or(Value::Null),
             "status": proto::field(&rec, "status"),
             "kind": proto::field_or(&rec, "kind", "claude"),
+            "cwd": rec["cwd"],
+            "prompt": rec["prompt"],
+            "activity": rec["activity"],
+            "last_response": rec["last_response"],
+            "updated_at": rec["updated_at"],
             "title": proto::field(&rec, "title"),
             "agents": agents,
         }));
