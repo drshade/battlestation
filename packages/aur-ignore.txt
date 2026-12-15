@@ -13,3 +13,8 @@
 # never installed regardless.
 
 riptide                        # terminal Tidal music player (Rust TUI) — personal
+streamrip                      # personal music downloads
+python-aiolimiter              # streamrip rate limiting
+python-deezer-py               # streamrip Deezer client
+python-m3u8                    # streamrip playlist parsing
+python-simple-term-menu        # streamrip terminal menus

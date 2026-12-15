@@ -33,16 +33,26 @@ wtype                          # setup/dictation-00-setup.md (types transcript i
 
 # --- apps ------------------------------------------------------------------
 chromium                       # second browser: WebSerial/WebUSB web apps that Firefox cannot run
+claude-desktop                 # desktop client for Claude
+libreoffice-fresh              # edit office documents and spreadsheets
 discord                        # chat
 teams-for-linux                # work chat
 evince                         # PDF viewer
 typst                          # document typesetting
 
 # --- CLI utilities -----------------------------------------------------------
-tree
+chafa                          # render images in terminals
+helix                          # modal terminal editor
+tree                           # inspect directory layouts
 nvtop                          # GPU process/utilisation monitor
 shelly                         # modern pacman/AUR wrapper (config: ~/.config/shelly, unmanaged)
 sshfs                 # kde-connect plugin: browse phone files (SFTP mount)
 stress-ng                      # system / thermal stress testing
 vulkan-tools                   # vulkaninfo — inspect Vulkan devices/drivers
 whois                          # domain/IP registration lookups
+
+# --- development ------------------------------------------------------------
+aws-cli-v2                     # manage AWS resources from the command line
+graphviz                       # render DOT diagrams
+npm                            # install and run JavaScript project tooling
+podman                         # run OCI containers without a system daemon

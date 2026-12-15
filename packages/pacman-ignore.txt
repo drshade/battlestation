@@ -53,3 +53,8 @@ lib32-nvidia*
 opencl-nvidia
 lib32-opencl-nvidia
 egl-wayland
+
+# --- project-specific development libraries and tools -----------------------
+blas                           # native linear algebra kernels
+lapack                         # numerical routines built on BLAS
+z3                             # SMT solver for verification projects
