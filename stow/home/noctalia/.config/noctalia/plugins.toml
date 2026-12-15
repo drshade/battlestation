@@ -9,7 +9,7 @@ enabled = [
     "battlestation/workspaces",
     "battlestation/dictation",
     "noctalia/wallhaven",
-    "battlestation/keybind-cheatsheet",
+    "kenn/keybind-cheatsheet",
 ]
 
 # battlestation/workspaces: pill colours are palette roles (primary /
@@ -27,7 +27,6 @@ jitter = 0.3
 hide_delivered = true
 bar_drag = true    # needs a shell with bar drag-and-drop (plugin API 38)
 
-# keybind-cheatsheet (vendored, see its plugin.toml): Caps fires as MOD3
-# here (input.lua); label it by the name the keybind model uses.
-[plugin_settings."battlestation/keybind-cheatsheet"]
+# Caps sends MOD3. Display the same modifier name used in keybinds.
+[plugin_settings."kenn/keybind-cheatsheet"]
 modifier_labels = { MOD3 = "Hyper" }
