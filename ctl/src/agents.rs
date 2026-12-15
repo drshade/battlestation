@@ -298,12 +298,15 @@ pub fn write_session(
     } else {
         old["last_response"].clone()
     };
-    rec["activity"] =
-        if rec["status"] == "tooling" || hook["hook_event_name"] == "PermissionRequest" {
-            activity(hook)
-        } else {
-            Value::Null
-        };
+    rec["activity"] = if submitted {
+        Value::Null
+    } else if rec["status"] == "tooling" || hook["hook_event_name"] == "PermissionRequest" {
+        activity(hook)
+    } else if rec["status"] == "thinking" {
+        old["activity"].clone()
+    } else {
+        Value::Null
+    };
     rec["updated_at"] = json!(sys::now_f64());
     sys::atomic_write_json(dir, sid, &rec)
 }
@@ -656,10 +659,18 @@ pub fn get_text(kind: Option<&str>, session: Option<&str>) -> String {
 
 /// The agents table's shape, shared with `status`'s agents section. The
 /// identifying-but-long SESSION uuid sits last so the columns eyes actually
-/// scan (kind/status/where/title) come first. `pid`/`term_pid` are
+/// scan (kind/status/where/title/activity) come first. `pid`/`term_pid` are
 /// deliberately JSON-only: they are machine data (scripting, signalling a
 /// process), and two numeric columns would only clutter a human glance.
-pub const AGENT_HEADERS: [&str; 6] = ["KIND", "STATUS", "WS", "SUBAGENTS", "TITLE", "SESSION"];
+pub const AGENT_HEADERS: [&str; 7] = [
+    "KIND",
+    "STATUS",
+    "WS",
+    "SUBAGENTS",
+    "TITLE",
+    "ACTIVITY",
+    "SESSION",
+];
 
 /// [`AGENT_HEADERS`]'s cells for one set of published rows (SUBAGENTS empty
 /// at zero — most sessions run none).
@@ -680,6 +691,10 @@ pub fn agent_cells(rows: &[Value]) -> Vec<Vec<String>> {
                     subs.to_string()
                 },
                 proto::field(r, "title"),
+                proto::truncate_chars(
+                    &proto::field(r, "activity").replace(char::is_control, " "),
+                    48,
+                ),
                 proto::field(r, "session"),
             ]
         })

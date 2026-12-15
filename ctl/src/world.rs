@@ -302,7 +302,7 @@ mod tests {
     fn fixtures() -> (Vec<Value>, Value, Value, BTreeMap<i64, String>) {
         let recs = vec![json!({
             "sid": "s-1", "ws": 3, "status": "thinking", "kind": "claude",
-            "title": "Fix the widget", "agents": [{"id": "a1", "type": "fork",
+            "title": "Fix the widget", "activity": "Read lib.rs", "agents": [{"id": "a1", "type": "fork",
             "description": "d", "started": 1}],
         })];
         let wsj = json!([
@@ -490,8 +490,8 @@ mod tests {
              \x20 2   3         eDP-1    1        yes     eDP-1\n\
              \n\
              agents\n\
-             \x20 KIND    STATUS    WS  SUBAGENTS  TITLE           SESSION\n\
-             \x20 claude  thinking  3   1          Fix the widget  s-1\n\
+             \x20 KIND    STATUS    WS  SUBAGENTS  TITLE           ACTIVITY     SESSION\n\
+             \x20 claude  thinking  3   1          Fix the widget  Read lib.rs  s-1\n\
              \n\
              usage\n\
              \x20 KIND    SESSION%  RESETS                WEEK%  RESETS\n\

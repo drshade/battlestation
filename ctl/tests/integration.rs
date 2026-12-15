@@ -1227,10 +1227,28 @@ fn session_context_follows_the_turn() {
     assert_eq!(row["prompt"], "ü".repeat(512));
     assert_eq!(row["activity"], "cargo test");
     assert_eq!(row["cwd"], "/src");
+    let row = hook("thinking", json!({"hook_event_name":"PostToolUse"}));
+    assert_eq!(row["activity"], "cargo test");
+    for args in [vec!["agents", "get"], vec!["status"]] {
+        let out = env.cmd().args(args).output().unwrap();
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.contains("ACTIVITY") && text.contains("cargo test"),
+            "{text}"
+        );
+    }
+    let row = hook(
+        "thinking",
+        json!({"hook_event_name":"UserPromptSubmit","prompt":"retry"}),
+    );
+    assert!(row["activity"].is_null());
     let row = hook(
         "tooling",
         json!({"tool_name":"apply_patch","tool_input":{"command":"private diff"}}),
     );
+    assert_eq!(row["activity"], "apply_patch");
+    let row = hook("thinking", json!({"hook_event_name":"PostToolUseFailure"}));
     assert_eq!(row["activity"], "apply_patch");
     let row = hook(
         "waiting",

@@ -167,7 +167,7 @@ pub fn title_from_prompt(cwd: &str, prompt: &str) -> String {
 
 /// Cap `s` at `max` chars, replacing the tail with `…` when cut (the
 /// ellipsis occupies the last char of the budget).
-fn truncate_chars(s: &str, max: usize) -> String {
+pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
     match s.char_indices().nth(max) {
         None => s.to_string(),
         Some(_) => {

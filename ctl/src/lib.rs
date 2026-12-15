@@ -42,10 +42,12 @@
 //!   Each record also includes `cwd`, `prompt`, `activity`, `last_response`
 //!   and `updated_at` (Unix seconds of the latest session write). Missing
 //!   fields read as null. Prompt and response previews are capped at 512
-//!   characters each. A new prompt clears the response. Activity shows
-//!   the current tool, including a Bash command or file path when available,
-//!   capped at 160 characters. These local previews may contain sensitive
-//!   text. They live alongside the session and are shared by JSON readers.
+//!   characters each. A new prompt clears the response and activity.
+//!   Activity shows the current tool or permission request, including a
+//!   Bash command or file path when available. Thinking retains the last
+//!   activity until the next tool or turn end. The preview is capped at
+//!   160 characters in JSON and 48 in text tables. Both can expose sensitive
+//!   text to local readers.
 //!   `ws` is the Hyprland workspace id owning the session's terminal window
 //!   (found by walking /proc ancestors against `hyprctl clients -j`), `win`
 //!   is that same clients row's window address (null when the row carried
