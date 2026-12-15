@@ -17,5 +17,6 @@
     ],
     "[haskell]": {
         "editor.defaultFormatter": "simkimsia.custom-local-formatters"
-    }
+    },
+    "git.confirmSync": false
 }
