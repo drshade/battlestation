@@ -21,26 +21,29 @@ Restart with `Hyper+Backspace` (`scripts/restart-shell.sh`, which waits out
 the single-instance lock). `noctalia msg --help` lists every IPC verb the
 keybinds use; `noctalia msg panel-toggle <bogus>` prints the live panel ids.
 
-## Local build override (bar drag-and-drop, input select-all)
+## Switching from a local build to the packaged shell
 
-Until a release ships both, the shell runs from a local release build of the
-`drshade/noctalia` fork's `local-build` branch: upstream main (which has
-drag-and-drop in bar plugin widgets, plugin API 38) plus `input-select-all`
-(the `selectAll` input prop the rename dialog uses, API 40 on that branch;
-not yet upstream). It is installed under `~/.local`, which precedes
-`/usr/bin` on PATH, so autostart and `restart-shell.sh` pick it up unchanged:
+Use the packaged shell from [v5.8.0](https://github.com/noctalia-dev/noctalia/releases/tag/v5.8.0)
+onward. The workspace rename dialog uses its `selectAll` input property.
+Bar drag-and-drop requires plugin API 38 (v5.4.0).
+
+Check `/usr/bin/noctalia --version` directly. A local build in `~/.local/bin`
+takes precedence on PATH for both autostart and `restart-shell.sh`. Keep
+that override until the installed package reaches v5.8.0.
+
+Back up state before the first launch. A newer shell can migrate
+`settings.toml` to a format the older build rejects. Move only the local
+binary and assets aside so the stowed plugins stay in place.
 
 ```sh
-cd ~/dev/noctalia && git switch local-build && just configure release ~/.local && just build release && just install release
+backup=$(mktemp -d "$HOME/noctalia-backup.XXXXXXXX") &&
+  cp -a ~/.local/state/noctalia "$backup/state" &&
+  mv ~/.local/bin/noctalia "$backup/noctalia" &&
+  mv ~/.local/share/noctalia/assets "$backup/assets"
 ```
 
-Build deps: `sudo pacman -S meson just nlohmann-json stb` (plus what
-BUILDING.md lists; the CachyOS package already pulled the runtime libs).
-`bar_drag = true` in `plugins.toml` needs bar drag-and-drop (API 38): on a
-packaged shell older than that, the pills would vanish. **Remove once a
-release ships both**: `rm
-~/.local/bin/noctalia && rm -rf ~/.local/share/noctalia/assets`, then delete
-this section (if only one has shipped, keep the local build).
+Restart with `Hyper+Backspace`. Verify workspace dragging and that typing
+in the rename dialog replaces the selected name.
 
 ## Leftovers from a Quickshell-era install
 
